@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.8] - 2026-12-14
+
+- Remove the fixed 560 px height cap from the Omarchy bar panel so AirPods
+  Pro 3 controls (including Adaptive Audio and Ear detection) fit without
+  clipping while Omarchy's `KeyboardPanel.fittedContentHeight` still clamps
+  to the available screen height on shorter displays (#123, @thisischrys).
+
+### Thanks
+
+Thanks to @thisischrys for diagnosing and fixing the Omarchy bar panel
+height clipping (#123).
+
 ## [1.0.7] - 2026-12-12
 
 - Security: require BlueZ devices to be paired (and bonded on BlueZ 5.65+,
