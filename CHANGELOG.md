@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.0.10] - 2026-12-22
+
+- Reconnect worn AirPods automatically with bounded 8 s, 16 s, and 30 s
+  backoff when BlueZ 5.83+ reports a non-local `Device1.Disconnected`
+  reason (`Timeout`, `Remote`, or `Unknown`), driving retries from clock
+  deadlines when advert bytes stay unchanged, suspending retries while
+  BlueZ holds the device, and preserving manual disconnect holds on local
+  disconnects, refused `pods disconnect`, or BlueZ < 5.83 (#130, reported
+  in #127 by @mushrowan).
+- Fall back to `org.freedesktop.Notifications` over the session D-Bus when
+  `omarchy` is absent from `PATH` so battery and link notices work on
+  non-Omarchy desktops such as NixOS, GNOME, and KDE (#129, reported in
+  #127 by @mushrowan).
+- Stop an active microphone uplink immediately on `SIGTERM` and restore
+  the PipeWire sink even while audio is playing, preventing stuck uplink
+  sessions across daemon restarts while keeping the quiet-sink gate for
+  normal stop and suspend paths (#128, reported in #127 by @mushrowan).
+
+### Thanks
+
+Thanks to @mushrowan for reporting the worn-drop reconnect, SIGTERM
+uplink stop, and non-Omarchy desktop notification issues on NixOS (#127).
+
 ## [1.0.9] - 2026-12-19
 
 - Create `$XDG_STATE_HOME/pods` (`~/.local/state/pods`) with mode `0700`
