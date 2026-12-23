@@ -37,7 +37,7 @@ test-group = 'realtime-audio'
 
 # These lose graph cycles beside a dozen daemon tests on 4 vCPUs. Outside the group, no daemon test starts while one waits for its 8 threads.
 [[profile.ci.overrides]]
-filter = 'binary_id(=pods::dictation) | binary_id(=pods::dictation_slow) | binary_id(=pods-pw::source)'
+filter = 'binary_id(=pods::dictation) | binary_id(=pods::dictation_slow) | binary_id(=pods::source_audio_slow) | binary_id(=pods-pw::source)'
 test-group = '@global'
 threads-required = 8
 
