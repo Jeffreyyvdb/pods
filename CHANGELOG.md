@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.11] - 2026-12-23
+
+- Expose `IconThemePath` on the `org.kde.StatusNotifierItem` D-Bus
+  interface pointing to the installed symbolic icon directory (release
+  bundle, install prefix, `XDG_DATA_HOME`, or `XDG_DATA_DIRS`), resolved
+  once off the async runtime at tray startup with explicit error logging
+  and all three model SVGs required, so tray hosts such as Quickshell
+  display Pods icons even when started before installation (#133, by
+  @chmistdawid).
+
+### Thanks
+
+Thanks to @chmistdawid for adding `IconThemePath` support for tray icon
+fallback in hosts such as Quickshell (#133).
+
 ## [1.0.10] - 2026-12-22
 
 - Reconnect worn AirPods automatically with bounded 8 s, 16 s, and 30 s
