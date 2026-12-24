@@ -14,7 +14,7 @@ use std::sync::Once;
 use std::task::Poll;
 use std::time::Duration;
 
-use pods_core::link::Call;
+use pods_core::link::{Call, Host};
 use pods_core::policy::MonitorFact;
 use pods_proto::addr::BdAddr;
 use tokio::sync::{mpsc, watch};
@@ -28,7 +28,7 @@ use zbus::zvariant::Type;
 use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant};
 
 use super::dbus::failure;
-use super::link::{DeviceEvent, DisconnectReason, Host, Input, Request};
+use super::link::{DeviceEvent, DisconnectReason, Input, Request};
 use super::log;
 use calls::Calls;
 use monitor::{APP_PATH, MANAGER_INTERFACE, Monitor};
@@ -545,7 +545,7 @@ impl Watcher<'_> {
             if let DeviceEvent::Up(device) | DeviceEvent::Down(device) = event
                 && let Some(own) = self.adapter_of(device)
             {
-                send(self.inputs, DeviceEvent::Host(own)).await?;
+                send(self.inputs, DeviceEvent::Host(device, own)).await?;
             }
             send(self.inputs, event).await?;
         }

@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use pods_core::link::Host;
 use pods_core::link::ladder::KNOWN_MAX;
 use pods_proto::addr::BdAddr;
 use pods_proto::model::{Product, product, product_of_modalias};
 use zbus::{Array, OwnedVariant, Variant};
 
 use super::AAP_UUID;
-use crate::daemon::link::{DeviceEvent, Host};
+use crate::daemon::link::DeviceEvent;
 
 /// Bluetooth SIG company 0x004C, whatever the product.
 const APPLE_MODALIAS: &str = "bluetooth:v004Cp";

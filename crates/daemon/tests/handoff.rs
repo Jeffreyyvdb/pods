@@ -10,16 +10,19 @@ mod support;
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use pods_proto::addr::BdAddr;
     use pods_proto::control::ControlCommand;
     use pods_proto::routing::announcements;
+    use pods_samples::Placed::{InEar, OutOfEar};
     use pods_samples::routing::{hosts_of, source_of, yield_request};
 
-    use super::support::HANG_LIMIT;
-    use super::support::audio::PERCENT;
+    use super::support::audio::{FakeAudio, PERCENT};
     use super::support::bluez::ADAPTER_ADDRESS as OWN;
-    use super::support::players::{Asked, Playback};
-    use super::support::rig::{Device, REAL_TIME_SLACK, Rig};
+    use super::support::players::{Asked, CALL_TIMEOUT, Playback};
+    use super::support::rig::{Device, REAL_TIME_SLACK, Rig, connected};
+    use super::support::{HANG_LIMIT, pause};
 
     const PEER: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xbb];
     const MEDIA: u8 = 0x02;
@@ -44,22 +47,27 @@ mod tests {
     }
 
     /// The pods' sink is the default one, and the pods have named a second host and no audio.
-    fn shared() -> (Rig, Device) {
-        let (rig, device, _audio) = Rig::with_audio(PERCENT);
+    fn shared() -> (Rig, Device, Rc<FakeAudio>) {
+        let (rig, device, audio) = Rig::with_audio(PERCENT);
         rig.wait_sink_told();
+        share(&device, 1);
+        (rig, device, audio)
+    }
+
+    /// The pods name a second host for the `link`th time and get this host's announcements.
+    fn share(device: &Device, link: usize) {
         // The first burst's marker names a made up host, which would count as another one playing.
         device.pods.send(&source_of(OWN, NO_AUDIO));
         device.pods.send(&hosts_of(&[OWN, PEER]));
         for message in announcements(BdAddr::from(OWN), BdAddr::from(PEER)) {
-            heard(&device, &message, 1);
+            heard(device, &message, link);
         }
-        heard(&device, &release(), 1);
-        (rig, device)
+        heard(device, &release(), link);
     }
 
     #[test]
     fn a_player_started_here_claims_the_audio_and_a_yield_request_pauses_it_for_good() {
-        let (rig, device) = shared();
+        let (rig, device, _audio) = shared();
         let player = rig.player("one", Playback::Paused);
         player.set(Playback::Playing);
         heard(&device, &claim(), 1);
@@ -83,7 +91,7 @@ mod tests {
 
     #[test]
     fn a_player_that_leaves_the_bus_releases_the_audio() {
-        let (rig, device) = shared();
+        let (rig, device, _audio) = shared();
         let player = rig.player("one", Playback::Paused);
         player.set(Playback::Playing);
         heard(&device, &claim(), 1);
@@ -102,6 +110,48 @@ mod tests {
         player.none_for(REAL_TIME_SLACK);
         assert_eq!(count(&device, &claim()), 0);
         assert_eq!(count(&device, &release()), 0);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_bud_back_after_a_yield_resumes_nothing_from_a_pause_still_under_way() {
+        let (rig, device, _audio) = shared();
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        heard(&device, &claim(), 1);
+        player.hold_asked(true);
+        device.pods.set_ear(InEar, OutOfEar);
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
+        device.pods.send(&yield_request(PEER));
+        heard(&device, &release(), 2);
+        player.hold_asked(false);
+        device.pods.set_ear(InEar, InEar);
+        rig.wait_status("both buds back", |status| {
+            status["left"]["in_ear"] == true && status["right"]["in_ear"] == true
+        });
+        // Past the yield's own pause, so only a wrong resume is left to come.
+        pause(CALL_TIMEOUT.saturating_add(REAL_TIME_SLACK));
+        assert!(!player.asked().contains(&Asked::Play), "resumed");
+        assert_eq!(player.playback(), Playback::Paused);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_new_link_claims_nothing_until_its_own_sink_read() {
+        let (rig, device, audio) = shared();
+        audio.hold_replies(true);
+        rig.close_channel(&device);
+        rig.accept(&device);
+        rig.wait_status("the channel open again", connected);
+        share(&device, 2);
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        player.none_for(REAL_TIME_SLACK);
+        assert_eq!(count(&device, &claim()), 0);
+        audio.hold_replies(false);
+        heard(&device, &claim(), 1);
         player.leave();
         rig.finish();
     }

@@ -43,7 +43,7 @@ impl PlayerOwner {
     }
 }
 
-/// The link's losses counted when a pause was decided, so its result is kept only if no loss came after.
+/// The link's losses and the yields to another host counted when a pause was decided, so its result is kept only if none came after.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Era(u64);
 
@@ -228,6 +228,12 @@ impl Ear {
             Sink::Unread | Sink::Awaited => Settle::Reopened,
             Sink::Unlinked | Sink::Elsewhere | Sink::Ours => settle_from(now),
         };
+    }
+
+    /// A bud put back must not start players over the other host's audio, those of a pause still under way included.
+    pub(super) fn gave_way(&mut self) {
+        self.paused.clear();
+        self.era = Era(self.era.0.wrapping_add(1));
     }
 
     fn absent(&self) -> bool {

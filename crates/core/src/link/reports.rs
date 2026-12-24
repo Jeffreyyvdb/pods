@@ -81,7 +81,7 @@ impl Machine {
             Incoming::Source(source) => {
                 let peer = source
                     .host
-                    .is_some_and(|host| self.own.is_some_and(|own| own != host));
+                    .is_some_and(|host| self.own().is_some_and(|own| own != host));
                 // The marker speaks of the named host's uplink, so another host's microphone is not this one's.
                 let uplink = source.uplink.filter(|_| !peer || !source.playing);
                 let mut actions =
@@ -89,7 +89,7 @@ impl Machine {
                 actions.extend(self.routing(Routing::PeerPlays(peer && source.playing)));
                 actions
             }
-            Incoming::Hosts(hosts) => match self.own {
+            Incoming::Hosts(hosts) => match self.own() {
                 Some(own) if hosts.contains(&own) => {
                     let peers = hosts.into_iter().filter(|host| *host != own).collect();
                     self.routing(Routing::Hosts { own, peers })
@@ -104,9 +104,14 @@ impl Machine {
 }
 
 impl Machine {
+    /// The address by which the active device names this host.
+    fn own(&self) -> Option<BdAddr> {
+        Some(self.hosts.of(self.active?)?.own)
+    }
+
     fn routing(&self, routing: Routing) -> Vec<Action> {
         // corner: without its own address this host cannot tell itself from another one.
-        if self.own.is_none() {
+        if self.own().is_none() {
             return Vec::new();
         }
         vec![Action::Signal(Signal::Routing(routing))]

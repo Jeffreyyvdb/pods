@@ -4,6 +4,7 @@ mod worn_drop;
 
 use std::time::Duration;
 
+use pods_proto::addr::BdAddr;
 use pods_proto::battery::{Batteries, Charge};
 use pods_proto::ear::EarReport;
 use pods_proto::keys::Key;
@@ -12,7 +13,7 @@ use pods_samples::advert::{HEADER_LEN, Keys, SEALED_LEN, advert_of};
 use pods_samples::{IDENTITY_KEY, PAYLOAD_KEY};
 
 use super::{MonitorFact, Sighting, WORN_DROP_BACKOFF_MS};
-use crate::link::{SavedKeys, Signal};
+use crate::link::{Host, SavedKeys, Signal};
 use crate::policy::sleep::RESUME_SETTLE_MS;
 use crate::policy::tests::{device, sample_keys as keys};
 use crate::policy::{Effect, Fact, Policy, SleepEdge};
@@ -44,6 +45,11 @@ fn sighting_from(header: [u8; HEADER_LEN], identity: [u8; 16]) -> Sighting {
         address: advert.address.parse().unwrap(),
         data: advert.data,
     }
+}
+
+fn host(shares: bool) -> Host {
+    let own = BdAddr::from([0x02, 0, 0, 0, 0, 0xaa]);
+    Host { own, shares }
 }
 
 fn ours() -> Sighting {
@@ -115,7 +121,8 @@ fn only_a_disconnected_wear_edge_asks_to_connect() {
 #[test]
 fn shared_pods_are_joined_from_another_host_and_dialed_again_until_linked() {
     let (mut policy, mut state) = listening();
-    policy.set_shares(true);
+    policy.note_host(device(), host(true));
+    policy.note_host(BdAddr::from([0x02, 0, 0, 0, 0, 0x02]), host(false));
     let mut see = |advert, ms| see_advert(&mut policy, &mut state, advert, ms);
     assert!(!see(out_of_ear(false), 0));
     assert!(see(worn_with_connection(0x05), 1), "joined while it plays");
@@ -130,7 +137,8 @@ fn shared_pods_are_joined_from_another_host_and_dialed_again_until_linked() {
 #[test]
 fn shared_pods_stay_apart_after_a_manual_disconnect() {
     let (mut policy, mut state) = listening();
-    policy.set_shares(true);
+    policy.note_host(device(), host(true));
+    policy.note_host(BdAddr::from([0x02, 0, 0, 0, 0, 0x02]), host(false));
     policy.manual_disconnect();
     let mut see = |advert, ms| see_advert(&mut policy, &mut state, advert, ms);
     assert!(!see(out_of_ear(false), 0));

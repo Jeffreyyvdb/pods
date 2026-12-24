@@ -316,7 +316,7 @@ async fn session_bus(
     };
     let interface = dbus::serve(connection.clone(), hub);
     let players = both(
-        media::watch(connection.clone(), link.clone()),
+        media::watch_players(connection.clone(), link.clone()),
         media::run(connection, link, media_queue),
     );
     // Boxed, as the two adapters' futures are too large to hold in this one.

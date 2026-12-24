@@ -52,7 +52,7 @@ pub(super) struct Handoff {
     peer_plays: bool,
     /// A player started on this link and has not stopped or yielded since.
     playing: bool,
-    /// The pods' sink is the default one.
+    /// The pods' sink is the default one, by a read on this link.
     sink: bool,
 }
 
@@ -61,12 +61,9 @@ impl Handoff {
         let mut steps = Vec::new();
         match fact {
             // Playback that outlives a reconnect claims nothing, as the pods may have moved on meanwhile.
-            Fact::Link(Signal::Down | Signal::Lost { .. }) => {
-                *self = Self {
-                    sink: self.sink,
-                    ..Self::default()
-                };
-            }
+            Fact::Link(Signal::Down | Signal::Lost { .. }) => *self = Self::default(),
+            // A sink read before this link says nothing of the default one now.
+            Fact::Link(Signal::Up { .. }) | Fact::Audio(AudioFact::Down) => self.sink = false,
             Fact::Link(Signal::Routing(routing)) => self.routing(routing, &mut steps),
             // Playback from before the link came up claims nothing either: the pods have yet to say whose audio plays.
             Fact::Playback(Playback::Started) => self.playing = state.connected,
@@ -74,10 +71,7 @@ impl Handoff {
             Fact::Audio(AudioFact::Sink(sink)) => {
                 self.sink = sink.as_ref().is_some_and(|sink| sink.is_default);
             }
-            Fact::Audio(AudioFact::Down) => self.sink = false,
-            Fact::Link(
-                Signal::Up { .. } | Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_),
-            )
+            Fact::Link(Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_))
             | Fact::Changed
             | Fact::Sleep(_)
             | Fact::Tick

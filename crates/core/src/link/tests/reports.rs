@@ -18,7 +18,7 @@ use pods_samples::{IDENTITY_KEY, PAYLOAD_KEY, keys_of};
 use super::sim::{Answer, Input, NO_ACTIONS, Sim, addr, ms};
 use crate::command::tests::level;
 use crate::link::ladder::Attempt;
-use crate::link::{Action, Machine, Phase, Routing, SavedKeys, Signal};
+use crate::link::{Action, Host, Machine, Phase, Routing, SavedKeys, Signal};
 use crate::state::State;
 
 /// The longest random packet, one receive buffer.
@@ -455,7 +455,17 @@ fn routing_reports_become_signals_only_with_the_own_address_known() {
     let routed = |own: Option<BdAddr>| -> Vec<Routing> {
         let mut machine = Machine::new();
         if let Some(own) = own {
-            machine.set_own_address(own);
+            // The second pair's adapter must not stand in for the first one's.
+            machine.active = Some(addr(0));
+            machine.note_host(addr(0), Host { own, shares: true });
+            let other = BdAddr::from(PEER);
+            machine.note_host(
+                addr(1),
+                Host {
+                    own: other,
+                    shares: false,
+                },
+            );
         }
         let mut state = State::default();
         let actions = reports
@@ -494,7 +504,9 @@ fn another_hosts_microphone_is_not_this_hosts_uplink() {
     const OWN: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xaa];
     const PEER: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xbb];
     let mut machine = Machine::new();
-    machine.set_own_address(BdAddr::from(OWN));
+    machine.active = Some(addr(0));
+    let own = BdAddr::from(OWN);
+    machine.note_host(addr(0), Host { own, shares: true });
     let mut state = State::default();
     let mut uplink = |host| {
         let sdu = source_of(host, 0x22);

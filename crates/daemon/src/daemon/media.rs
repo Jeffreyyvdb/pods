@@ -1,23 +1,24 @@
-//! Pauses and resumes the desktop's media players over the session bus, as the policy asks, and tells it when one starts and when the last one stops.
+//! Pauses and resumes the desktop's media players over the session bus, as the policy asks; `watch_players` tells it when one starts and when the last one stops.
 
-use std::collections::HashMap;
+mod players;
+
 use std::future::poll_fn;
 use std::ops::ControlFlow;
 use std::task::Poll;
 use std::time::Duration;
 
-use pods_core::policy::{MediaRequest, PAUSED_MAX, Playback, PlayerOwner};
+use pods_core::policy::{MediaRequest, PAUSED_MAX, PlayerOwner};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 use tokio::time::timeout;
-use zbus::export::ordered_stream::{JoinMultiple, OrderedStreamExt};
 use zbus::export::serde::Serialize;
 use zbus::names::OwnedUniqueName;
-use zbus::{Connection, DynamicType, Message, MessageStream, Variant, fdo};
+use zbus::{Connection, DynamicType, Message, Variant, fdo};
 
 use super::dbus::failure;
 use super::link::Input;
 use super::log;
+pub(super) use players::watch_players;
 
 /// A judgment: more players than this is a hostile bus, and the policy remembers as many.
 pub(super) const PLAYERS_MAX: usize = PAUSED_MAX;
@@ -43,10 +44,6 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PLAYING: &str = "Playing";
 
 const STATUS: &str = "PlaybackStatus";
-
-const STATUS_RULE: &str = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2',arg0='org.mpris.MediaPlayer2.Player'";
-
-const OWNERS_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2',arg2=''";
 
 const QUEUE_FULL: &str = "media: request queue full";
 
@@ -337,73 +334,6 @@ async fn within<T>(work: impl Future<Output = T>) -> Option<T> {
     timeout(Duration::from_millis(PLAYER_CALL_TIMEOUT_MS), work)
         .await
         .ok()
-}
-
-/// Tells the driver what the players do until it stops hearing; a bus that refuses the subscription ends the watch alone.
-pub(super) async fn watch(session: Connection, inputs: mpsc::Sender<Input>) {
-    let mut streams = Vec::new();
-    for rule in [STATUS_RULE, OWNERS_RULE] {
-        match MessageStream::for_match_rule(rule, &session, None).await {
-            Ok(stream) => streams.push(stream.peekable()),
-            Err(error) => {
-                log(&format!(
-                    "media: cannot watch the players: {}",
-                    failure(&error)
-                ));
-                return;
-            }
-        }
-    }
-    let mut signals = JoinMultiple(streams);
-    let mut playing = Playing::default();
-    while let Some(signal) = signals.next().await {
-        let Some(playback) = signal.ok().and_then(|signal| playing.take(&signal)) else {
-            continue;
-        };
-        if inputs.send(Input::Playback(playback)).await.is_err() {
-            return;
-        }
-    }
-}
-
-/// The connections whose player last said it plays; a player already playing when the watch began is unknown until it says so.
-#[derive(Debug, Default)]
-struct Playing(Vec<String>);
-
-impl Playing {
-    fn take(&mut self, signal: &Message) -> Option<Playback> {
-        let header = signal.header();
-        if header.member()?.as_str() == "NameOwnerChanged" {
-            // A player that leaves: ("org.mpris.MediaPlayer2.spotify", ":1.42", "")
-            let (_, old, _): (String, String, String) = signal.body().deserialize().ok()?;
-            return self.stopped(&old);
-        }
-        let sender = header.sender()?.as_str();
-        // ("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": <"Playing">}, [])
-        let body = signal.body();
-        let (_, changed, _): (&str, HashMap<&str, Variant<'_>>, Vec<&str>) =
-            body.deserialize().ok()?;
-        let status = <&str>::try_from(changed.get(STATUS)?).ok()?;
-        if status == PLAYING {
-            self.started(sender)
-        } else {
-            self.stopped(sender)
-        }
-    }
-
-    fn started(&mut self, player: &str) -> Option<Playback> {
-        if self.0.len() >= PLAYERS_MAX || self.0.iter().any(|known| known == player) {
-            return None;
-        }
-        self.0.push(player.to_owned());
-        Some(Playback::Started)
-    }
-
-    fn stopped(&mut self, player: &str) -> Option<Playback> {
-        let before = self.0.len();
-        self.0.retain(|known| known != player);
-        (before > 0 && self.0.is_empty()).then_some(Playback::Stopped)
-    }
 }
 
 #[cfg(test)]

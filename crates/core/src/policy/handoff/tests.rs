@@ -201,3 +201,19 @@ fn playback_from_before_the_link_claims_nothing() {
     let shared = handoff.step(&state, &hosts(&[peer()]));
     assert_eq!(shared.last(), Some(&RELEASE));
 }
+
+#[test]
+fn a_sink_read_on_an_earlier_link_claims_nothing_until_it_is_read_again() {
+    let mut handoff = shared();
+    let state = worn_state();
+    assert_eq!(handoff.step(&state, &Fact::Link(Signal::Down)), []);
+    let ours = sink_in(true, SinkState::Running);
+    // Queued by the adapter before the link came back.
+    assert_eq!(handoff.step(&state, &ours), []);
+    let up = Fact::Link(Signal::Up { device: peer() });
+    assert_eq!(handoff.step(&state, &up), []);
+    let again = handoff.step(&state, &hosts(&[peer()]));
+    assert_eq!(again.last(), Some(&RELEASE));
+    assert_eq!(play(&mut handoff, Playback::Started), []);
+    assert_eq!(handoff.step(&state, &ours), [CLAIM]);
+}

@@ -4,20 +4,21 @@ mod commands;
 mod devices;
 pub mod ladder;
 mod reports;
+mod signal;
 mod wear;
 
 use std::time::Duration;
 
 use pods_proto::addr::BdAddr;
-use pods_proto::awareness::Awareness;
 use pods_proto::battery::Charge;
 use pods_proto::ear::EarReport;
 use pods_proto::handshake::Handshake;
 use pods_proto::packets::{HANDSHAKE, REQUEST_NOTIFICATIONS};
-use pods_proto::uplink::UplinkState;
 
 pub use commands::REPORT_HOLD_MS;
 pub use reports::SavedKeys;
+pub(crate) use signal::Hosts;
+pub use signal::{Host, Routing, Signal};
 
 use crate::command::{self, Command, CommandError, Outcome};
 use crate::state::State;
@@ -111,42 +112,6 @@ pub enum Action {
     Signal(Signal),
 }
 
-/// A moment of the link that other parts of the daemon act on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Signal {
-    /// The link entered `Up`.
-    Up { device: BdAddr },
-    /// The link left `Up` for any phase but `Stopped`; a later `Lost` carries this step's time as its `down_at`.
-    Down,
-    /// The device was reset; `down_at` is when its link last left `Up` since the reset before, `None` if it never came up.
-    Lost {
-        device: BdAddr,
-        down_at: Option<Duration>,
-        worn_on_link: bool,
-    },
-    /// The pods answered the proximity keys request.
-    Keys(SavedKeys),
-    /// The pods said whether their uplink runs, which they also do before the link is up.
-    Uplink(UplinkState),
-    /// The pods reported a Conversation Awareness level.
-    Awareness(Awareness),
-    /// The pods said something about the hosts that share them.
-    Routing(Routing),
-}
-
-/// What the pods say about the hosts connected to them; none of it is reported until this host's own address is known.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Routing {
-    /// This host and every other one connected.
-    Hosts { own: BdAddr, peers: Vec<BdAddr> },
-    /// Whether the audio the pods play comes from another host.
-    PeerPlays(bool),
-    /// Whether this host owns the audio.
-    Owned(bool),
-    /// Another host asks this one to give up the audio.
-    YieldAsked,
-}
-
 /// Where the session is, with the data each state needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Phase {
@@ -227,8 +192,7 @@ pub struct Machine {
     /// Paired AirPods seen, first seen first, at most `KNOWN_MAX`; once full, a new address is not kept.
     known: Vec<BdAddr>,
     last_linked: Option<BdAddr>,
-    /// This host's own address, by which the pods name it among their hosts.
-    own: Option<BdAddr>,
+    hosts: Hosts,
     handshake: Handshake,
     /// A battery report came on this channel, so the notification request needs no repeat.
     battery_seen: bool,
@@ -251,9 +215,8 @@ impl Machine {
         self.case_reading.take()
     }
 
-    /// `own` is the address of the adapter that holds the pods.
-    pub const fn set_own_address(&mut self, own: BdAddr) {
-        self.own = Some(own);
+    pub fn note_host(&mut self, device: BdAddr, host: Host) {
+        self.hosts.note(device, host);
     }
 
     /// Takes one event at `now` and changes `state` in one go; the driver carries out the actions in order.

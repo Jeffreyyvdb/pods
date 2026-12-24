@@ -10,7 +10,7 @@ use pods_proto::proximity::{self, ADVERT_LEN, ConnectionState, Lid};
 
 use super::Effect;
 use crate::case_memory;
-use crate::link::{SavedKeys, Signal};
+use crate::link::{Host, Hosts, SavedKeys, Signal};
 use crate::state::{AdvertIntake, LidState, State};
 
 const CONNECT_COOLDOWN_MS: u64 = 30_000;
@@ -75,8 +75,8 @@ pub(super) struct Adverts {
     pending_worn_confirm: Option<BdAddr>,
     /// The case percent the last advert decrypted, until the driver takes it.
     case_reading: Option<Charge>,
-    /// The adapter bears Apple's identity, so the pods keep another host's connection when this one joins.
-    shares: bool,
+    /// Pods that share keep another host's connection when this one joins.
+    hosts: Hosts,
     /// Why the last wear edge dialed nothing, until the policy logs it.
     skipped: Option<&'static str>,
 }
@@ -94,8 +94,8 @@ impl Adverts {
         self.keys.as_ref().and_then(|saved| saved.device)
     }
 
-    pub(super) const fn set_shares(&mut self, shares: bool) {
-        self.shares = shares;
+    pub(super) fn note_host(&mut self, device: BdAddr, host: Host) {
+        self.hosts.note(device, host);
     }
 
     pub(super) const fn take_case_reading(&mut self) -> Option<Charge> {
@@ -126,7 +126,8 @@ impl Adverts {
         }
         let device = saved.device?;
         let worn = state.ear.any_in_ear();
-        let open = self.shares || connection == ConnectionState::Disconnected;
+        let shares = self.hosts.of(device).is_some_and(|host| host.shares);
+        let open = shares || connection == ConnectionState::Disconnected;
         let edge = self.was_worn.replace(worn) == Some(false) && worn;
         self.clear_hold(worn, in_case, now);
         if !worn {
@@ -150,7 +151,7 @@ impl Adverts {
             drop.confirmed = true;
         }
         // Pods that just joined another host can refuse the first dial, and their adverts may not change again.
-        if edge && self.shares && !self.manual_hold {
+        if edge && shares && !self.manual_hold {
             self.worn_drop = Some(WornDrop {
                 device,
                 since: now,

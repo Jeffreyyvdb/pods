@@ -43,7 +43,7 @@ fn named(events: &[DeviceEvent]) -> Vec<String> {
             DeviceEvent::DisconnectReason(device, reason) => {
                 format!("disconnected {device:?} {reason:?}")
             }
-            DeviceEvent::Host(host) => format!("host {:?}", host.own.octets()[5]),
+            DeviceEvent::Host(_, host) => format!("host {:?}", host.own.octets()[5]),
         })
         .collect()
 }

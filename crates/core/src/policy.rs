@@ -18,7 +18,7 @@ use pods_proto::addr::BdAddr;
 use pods_proto::battery::Charge;
 use pods_proto::uplink::UplinkState;
 
-use crate::link::{SavedKeys, Signal};
+use crate::link::{Host, SavedKeys, Signal};
 use crate::state::{AdvertIntake, State};
 use adverts::Adverts;
 pub use adverts::{MonitorFact, Sighting, WORN_DROP_BACKOFF_MS, WORN_NO_CONNECT_LINE};
@@ -142,8 +142,8 @@ impl Policy {
     }
 
     /// Whether the pods stay with another host when this one connects, so worn pods in use elsewhere are joined.
-    pub const fn set_shares(&mut self, shares: bool) {
-        self.adverts.set_shares(shares);
+    pub fn note_host(&mut self, device: BdAddr, host: Host) {
+        self.adverts.note_host(device, host);
     }
 
     pub fn worn_drop(&mut self, device: BdAddr, now: Duration) {
@@ -314,8 +314,7 @@ impl Policy {
             effects.push(match step {
                 handoff::Step::Ask(request) => Effect::Handoff(request),
                 handoff::Step::Yield => {
-                    // A bud put back must not start players over the other host's audio.
-                    self.ear.paused.clear();
+                    self.ear.gave_way();
                     Effect::Media(MediaRequest::Yield)
                 }
             });

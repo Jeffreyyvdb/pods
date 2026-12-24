@@ -2,7 +2,9 @@
 
 mod audio_ask;
 mod case;
+mod device_event;
 mod disconnects;
+mod handoff;
 mod keepalive;
 mod reader;
 mod reports;
@@ -25,16 +27,14 @@ use pods_core::link::{
 use pods_core::policy::audio::{AudioFact, AudioRequest, server_after};
 use pods_core::policy::notices::Notice;
 use pods_core::policy::{
-    DictationFact, DictationRequest, Effect, Era, Fact, HandoffRequest, MicFact, MonitorFact,
-    Playback, PlayerOwner, Policy, Sighting, SleepEdge, UplinkRequest, WORN_NO_CONNECT_LINE,
+    DictationFact, DictationRequest, Effect, Era, Fact, MicFact, MonitorFact, Playback,
+    PlayerOwner, Policy, Sighting, SleepEdge, UplinkRequest, WORN_NO_CONNECT_LINE,
 };
 use pods_core::prefs::Prefs;
 use pods_core::state::{MicCounts, MicSpan, State};
 use pods_mic::Resync;
 use pods_proto::addr::BdAddr;
-use pods_proto::control::ControlCommand;
 use pods_proto::doap::{doap_mode_off, doap_mode_on};
-use pods_proto::routing;
 use pods_proto::uplink::UplinkPacket;
 use pods_sys::l2cap::{Channel, ChannelError};
 use reports::{log_recorder_left, mic_counts, mic_span};
@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use super::hub::Hub;
 use super::{MAX_CONNECTIONS, audio, case_file, dictation, keys, log, media, mic, notify, sleep};
+pub(super) use device_event::DeviceEvent;
 pub(super) use disconnects::DisconnectReason;
 pub(super) use reader::Open;
 
@@ -68,28 +69,6 @@ const CONNECT_THREAD: &str = "link-connect";
 const EXIT_BEFORE_RESTORE_LINE: &str = "mic: exit before restore";
 const DECODER_RESET_LINE: &str = "mic: decoder reset";
 const RECORDER_LINKED_LINE: &str = "mic: recorder linked";
-const CLAIMED_LINE: &str = "handoff: claimed the audio";
-const RELEASED_LINE: &str = "handoff: released the audio";
-
-/// This machine as the pods see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Host {
-    pub(super) own: BdAddr,
-    /// The adapter bears Apple's identity, under which the pods hold a second host.
-    pub(super) shares: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum DeviceEvent {
-    Up(BdAddr),
-    Down(BdAddr),
-    Gone(BdAddr),
-    Lost,
-    CallFailed(Call),
-    DisconnectReason(BdAddr, DisconnectReason),
-    /// The adapter that holds the device reported next.
-    Host(Host),
-}
 
 #[derive(Debug)]
 pub(super) enum Input {
@@ -338,9 +317,9 @@ impl Driver {
             Input::Device(DeviceEvent::DisconnectReason(device, reason)) => {
                 self.take_disconnect_reason(device, reason);
             }
-            Input::Device(DeviceEvent::Host(host)) => {
-                self.machine.set_own_address(host.own);
-                self.policy.set_shares(host.shares);
+            Input::Device(DeviceEvent::Host(device, host)) => {
+                self.machine.note_host(device, host);
+                self.policy.note_host(device, host);
             }
             Input::Device(device) => {
                 if let Some(event) = device.event() {
@@ -655,24 +634,6 @@ impl Driver {
         }
     }
 
-    fn hand_off(&mut self, request: HandoffRequest) {
-        match request {
-            HandoffRequest::Announce { own, peer } => {
-                for message in routing::announcements(own, peer) {
-                    self.send(&message);
-                }
-            }
-            HandoffRequest::Claim => {
-                log(CLAIMED_LINE);
-                self.send(&ControlCommand::own_audio(true).frame());
-            }
-            HandoffRequest::Release => {
-                log(RELEASED_LINE);
-                self.send(&ControlCommand::own_audio(false).frame());
-            }
-        }
-    }
-
     fn execute(&mut self, action: Action) {
         match action {
             Action::OpenChannel(device) => self.open(device),
@@ -797,19 +758,6 @@ async fn next_of(
         read.as_mut().poll(context).map(Turn::Read)
     })
     .await
-}
-
-impl DeviceEvent {
-    fn event(self) -> Option<Event<'static>> {
-        match self {
-            Self::Up(device) => Some(Event::DeviceUp(device)),
-            Self::Down(device) => Some(Event::DeviceDown(device)),
-            Self::Gone(device) => Some(Event::DeviceGone(device)),
-            Self::Lost => Some(Event::BluezLost),
-            Self::CallFailed(call) => Some(Event::CallFailed(call)),
-            Self::DisconnectReason(..) | Self::Host(_) => None,
-        }
-    }
 }
 
 fn heard(tap: &mic::Tap) -> Fact {
