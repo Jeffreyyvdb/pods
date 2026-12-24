@@ -83,7 +83,7 @@ impl Machine {
                     .host
                     .is_some_and(|host| self.own().is_some_and(|own| own != host));
                 // The marker speaks of the named host's uplink, so another host's microphone is not this one's.
-                let uplink = source.uplink.filter(|_| !peer || !source.playing);
+                let uplink = source.uplink.filter(|_| !peer);
                 let mut actions =
                     Vec::from_iter(uplink.map(|uplink| Action::Signal(Signal::Uplink(uplink))));
                 actions.extend(self.routing(Routing::PeerPlays(peer && source.playing)));

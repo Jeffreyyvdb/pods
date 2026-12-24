@@ -142,7 +142,7 @@ async fn serve(
 ) -> ControlFlow<()> {
     match request {
         MediaRequest::PauseAll(era) => {
-            let paused = pause_playing(session, since).await;
+            let paused = pause_playing(session, Some(since)).await;
             let count = paused.len();
             if !paused.is_empty() && inputs.send(Input::Media(era, paused)).await.is_err() {
                 return ControlFlow::Break(());
@@ -157,7 +157,8 @@ async fn serve(
             ));
         }
         MediaRequest::Yield => {
-            let paused = pause_playing(session, since).await.len();
+            // The other host has the audio whether or not the link holds, so a loss does not end this pause.
+            let paused = pause_playing(session, None).await.len();
             log(&format!("media: gave way with {paused} players paused"));
         }
         MediaRequest::Play(players) => {
@@ -176,7 +177,7 @@ async fn serve(
 }
 
 /// The owners of the players that read `Playing` and took the pause.
-async fn pause_playing(session: &Connection, since: &Since<'_>) -> Vec<PlayerOwner> {
+async fn pause_playing(session: &Connection, since: Option<&Since<'_>>) -> Vec<PlayerOwner> {
     let players = match list_players(session).await {
         Ok(players) => players,
         Err(error) => {
@@ -250,18 +251,19 @@ async fn ask_each<P, T, F: Future<Output = Option<T>>>(
 async fn pause_if_playing(
     session: &Connection,
     name: String,
-    since: &Since<'_>,
+    since: Option<&Since<'_>>,
 ) -> Option<PlayerOwner> {
+    let lost = || since.is_some_and(Since::lost);
     let owner = within(owner_of(session, name)).await??;
     // A link that left up stops the work before a call to the player; a pause already sent is awaited and reported.
-    if since.lost() {
+    if lost() {
         return None;
     }
     let status = (PLAYER_INTERFACE, STATUS);
     let reply = within(call(session, &owner, PROPERTIES, "Get", &status))
         .await?
         .ok()?;
-    if !reads_playing(&reply) || since.lost() {
+    if !reads_playing(&reply) || lost() {
         return None;
     }
     // A pause sent but answered late can still land, so the resume asks that player too.

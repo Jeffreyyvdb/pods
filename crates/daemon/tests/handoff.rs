@@ -56,8 +56,6 @@ mod tests {
 
     /// The pods name a second host for the `link`th time and get this host's announcements.
     fn share(device: &Device, link: usize) {
-        // The first burst's marker names a made up host, which would count as another one playing.
-        device.pods.send(&source_of(OWN, NO_AUDIO));
         device.pods.send(&hosts_of(&[OWN, PEER]));
         for message in announcements(BdAddr::from(OWN), BdAddr::from(PEER)) {
             heard(device, &message, link);
@@ -134,6 +132,41 @@ mod tests {
         pause(CALL_TIMEOUT.saturating_add(REAL_TIME_SLACK));
         assert!(!player.asked().contains(&Asked::Play), "resumed");
         assert_eq!(player.playback(), Playback::Paused);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_bud_back_resumes_nothing_over_a_host_that_started_playing_meanwhile() {
+        let (rig, device, _audio) = shared();
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        heard(&device, &claim(), 1);
+        device.pods.set_ear(InEar, OutOfEar);
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
+        heard(&device, &release(), 2);
+        device.pods.send(&source_of(PEER, MEDIA));
+        device.pods.set_ear(InEar, InEar);
+        player.none_for(REAL_TIME_SLACK);
+        assert_eq!(player.playback(), Playback::Paused);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_yield_pauses_the_players_though_the_channel_closes_first() {
+        let (rig, device, _audio) = shared();
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        heard(&device, &claim(), 1);
+        player.hold_replies(true);
+        let reads = player.reads();
+        device.pods.send(&yield_request(PEER));
+        player.wait_reads(reads.saturating_add(1), HANG_LIMIT);
+        rig.close_channel(&device);
+        rig.wait_status("the channel closed", |status| !connected(status));
+        player.hold_replies(false);
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
         player.leave();
         rig.finish();
     }

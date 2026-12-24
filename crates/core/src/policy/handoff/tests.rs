@@ -99,7 +99,8 @@ fn a_started_player_claims_and_the_last_one_stopped_releases() {
 fn nothing_is_claimed_while_the_other_host_plays_until_it_stops() {
     let mut handoff = shared();
     let state = worn_state();
-    assert_eq!(handoff.step(&state, &routing(Routing::PeerPlays(true))), []);
+    let plays = routing(Routing::PeerPlays(true));
+    assert_eq!(handoff.step(&state, &plays), [Step::Forget]);
     assert_eq!(play(&mut handoff, Playback::Started), []);
     assert_eq!(
         handoff.step(&state, &routing(Routing::PeerPlays(false))),
@@ -150,7 +151,7 @@ fn a_yield_request_leaves_players_on_another_sink_alone() {
     let elsewhere = sink_in(false, SinkState::Running);
     assert_eq!(handoff.step(&state, &elsewhere), []);
     let asked = routing(Routing::YieldAsked);
-    assert_eq!(handoff.step(&state, &asked), [RELEASE]);
+    assert_eq!(handoff.step(&state, &asked), [Step::Forget, RELEASE]);
 }
 
 #[test]
@@ -216,4 +217,37 @@ fn a_sink_read_on_an_earlier_link_claims_nothing_until_it_is_read_again() {
     assert_eq!(again.last(), Some(&RELEASE));
     assert_eq!(play(&mut handoff, Playback::Started), []);
     assert_eq!(handoff.step(&state, &ours), [CLAIM]);
+}
+
+#[test]
+fn a_host_that_leaves_releases_nothing_and_finds_the_playback_claimed_again() {
+    let mut handoff = owning();
+    let state = worn_state();
+    assert_eq!(handoff.step(&state, &hosts(&[])), []);
+    let back = handoff.step(&state, &hosts(&[peer()]));
+    assert_eq!(back.last(), Some(&CLAIM));
+    assert!(!back.contains(&RELEASE), "{back:?}");
+}
+
+#[test]
+fn a_host_that_leaves_while_it_plays_no_longer_holds_back_a_claim() {
+    let mut handoff = shared();
+    let state = worn_state();
+    let plays = routing(Routing::PeerPlays(true));
+    assert_eq!(handoff.step(&state, &plays), [Step::Forget]);
+    assert_eq!(handoff.step(&state, &hosts(&[])), []);
+    let back = handoff.step(&state, &hosts(&[peer()]));
+    assert_eq!(back.last(), Some(&RELEASE));
+    assert_eq!(play(&mut handoff, Playback::Started), [CLAIM]);
+}
+
+#[test]
+fn alone_with_the_pods_no_report_pauses() {
+    let mut handoff = Handoff::default();
+    let state = worn_state();
+    assert_eq!(handoff.step(&state, &sink_in(true, SinkState::Running)), []);
+    assert_eq!(play(&mut handoff, Playback::Started), []);
+    for taken in [Routing::YieldAsked, Routing::PeerPlays(true)] {
+        assert_eq!(handoff.step(&state, &routing(taken)), []);
+    }
 }

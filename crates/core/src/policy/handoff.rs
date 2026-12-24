@@ -32,6 +32,8 @@ pub(super) enum Step {
     Ask(HandoffRequest),
     /// Pause here without remembering the players, as the other host has the audio now.
     Yield,
+    /// The other host has the audio while nothing plays here, so what an ear pause remembers is not to be resumed over it.
+    Forget,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +61,7 @@ pub(super) struct Handoff {
 impl Handoff {
     pub(super) fn step(&mut self, state: &State, fact: &Fact) -> Vec<Step> {
         let mut steps = Vec::new();
+        let was_alone = self.peers.is_empty();
         match fact {
             // Playback that outlives a reconnect claims nothing, as the pods may have moved on meanwhile.
             Fact::Link(Signal::Down | Signal::Lost { .. }) => *self = Self::default(),
@@ -84,7 +87,14 @@ impl Handoff {
             | Fact::Dictation(_)
             | Fact::Exit => {}
         }
-        steps.extend(self.settle(state).map(Step::Ask));
+        // A host that joins finds the audio released, unless it plays here; its own playback is not cut then.
+        let joined = was_alone && !self.peers.is_empty();
+        let asked = self.settle(state);
+        steps.extend(
+            asked
+                .or(joined.then_some(HandoffRequest::Release))
+                .map(Step::Ask),
+        );
         steps
     }
 
@@ -95,18 +105,25 @@ impl Handoff {
                 steps.extend(
                     new.map(|&peer| Step::Ask(HandoffRequest::Announce { own: *own, peer })),
                 );
-                // A new link starts out released, so the other host's playback is not cut by this one connecting.
-                if self.peers.is_empty() && !peers.is_empty() {
-                    steps.push(Step::Ask(HandoffRequest::Release));
+                if peers.is_empty() {
+                    // Alone again, so there is nobody to release the audio to, or to wait for.
+                    self.ownership = Ownership::Released;
+                    self.peer_plays = false;
+                } else if self.peers.is_empty() && self.peer_plays {
+                    steps.push(Step::Forget);
                 }
                 self.peers.clone_from(peers);
             }
             Routing::PeerPlays(plays) => {
                 let took = *plays && !self.peer_plays;
                 self.peer_plays = *plays;
-                // corner: the other host can take the audio without asking, which leaves playback here unheard.
-                if took && self.playing {
-                    self.lose(steps);
+                if took && !self.peers.is_empty() {
+                    // corner: the other host can take the audio without asking, which leaves playback here unheard.
+                    if self.playing {
+                        self.lose(steps);
+                    } else {
+                        steps.push(Step::Forget);
+                    }
                 }
             }
             Routing::Owned(true) => {
@@ -120,6 +137,7 @@ impl Handoff {
                     self.lose(steps);
                 }
             }
+            Routing::YieldAsked if self.peers.is_empty() => {}
             Routing::YieldAsked => {
                 self.lose(steps);
                 // Sent even when nothing is owned: the other host waits for the pods to pass it on.
@@ -131,9 +149,7 @@ impl Handoff {
     fn lose(&mut self, steps: &mut Vec<Step>) {
         self.ownership = Ownership::Released;
         self.playing = false;
-        if self.sink {
-            steps.push(Step::Yield);
-        }
+        steps.push(if self.sink { Step::Yield } else { Step::Forget });
     }
 
     fn settle(&mut self, state: &State) -> Option<HandoffRequest> {

@@ -311,13 +311,14 @@ impl Policy {
         effects.extend(ducking);
         effects.extend(mic);
         for step in handoff {
-            effects.push(match step {
-                handoff::Step::Ask(request) => Effect::Handoff(request),
+            match step {
+                handoff::Step::Ask(request) => effects.push(Effect::Handoff(request)),
                 handoff::Step::Yield => {
                     self.ear.gave_way();
-                    Effect::Media(MediaRequest::Yield)
+                    effects.push(Effect::Media(MediaRequest::Yield));
                 }
-            });
+                handoff::Step::Forget => self.ear.gave_way(),
+            }
         }
         // After the fact, so a window that closes with the link up is forgotten in the same step.
         if state.connected {

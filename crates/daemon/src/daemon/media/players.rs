@@ -16,7 +16,7 @@ const OWNER_CHANGED: &str = "NameOwnerChanged";
 
 const STATUS_RULE: &str = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2',arg0='org.mpris.MediaPlayer2.Player'";
 
-const OWNERS_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2',arg2=''";
+const OWNERS_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'";
 
 /// Tells the driver what the players do until it stops hearing; a bus that refuses the subscription ends the watch alone.
 pub(in crate::daemon) async fn watch_players(session: Connection, inputs: mpsc::Sender<Input>) {
@@ -61,7 +61,7 @@ pub(in crate::daemon) async fn watch_players(session: Connection, inputs: mpsc::
 struct Playing(Vec<String>);
 
 impl Playing {
-    /// Sample input: `("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": <"Playing">}, [])`, or `("org.mpris.MediaPlayer2.spotify", ":1.42", "")` from a player that leaves.
+    /// Sample input: `("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": <"Playing">}, [])`, or `("org.mpris.MediaPlayer2.spotify", ":1.42", ":1.99")` from a player whose name another one takes, empty when it leaves.
     fn take(&mut self, signal: &Message) -> Result<Option<Playback>, String> {
         let header = signal.header();
         let body = signal.body();
@@ -116,6 +116,8 @@ impl Playing {
 mod tests {
     use super::*;
 
+    const BUS: &str = "org.freedesktop.DBus";
+
     fn changed(body: &(impl zbus::export::serde::Serialize + zbus::DynamicType)) -> Message {
         Message::signal(
             "/org/mpris/MediaPlayer2",
@@ -134,6 +136,21 @@ mod tests {
             properties,
             Vec::<&str>::new(),
         ))
+    }
+
+    #[test]
+    fn a_player_whose_name_another_one_takes_has_stopped() {
+        let mut playing = Playing::default();
+        let taken = Message::signal("/org/freedesktop/DBus", BUS, OWNER_CHANGED)
+            .build(&("org.mpris.MediaPlayer2.one", ":1.42", ":1.99"))
+            .unwrap();
+        let arrived = Message::signal("/org/freedesktop/DBus", BUS, OWNER_CHANGED)
+            .build(&("org.mpris.MediaPlayer2.two", "", ":1.50"))
+            .unwrap();
+        let started = playing.take(&property(STATUS, Variant::from(PLAYING)));
+        assert_eq!(started, Ok(Some(Playback::Started)));
+        assert_eq!(playing.take(&arrived), Ok(None));
+        assert_eq!(playing.take(&taken), Ok(Some(Playback::Stopped)));
     }
 
     #[test]
