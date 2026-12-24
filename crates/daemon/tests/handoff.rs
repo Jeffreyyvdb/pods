@@ -16,7 +16,9 @@ mod tests {
     use pods_proto::control::ControlCommand;
     use pods_proto::routing::announcements;
     use pods_samples::Placed::{InEar, OutOfEar};
-    use pods_samples::routing::{hosts_of, routed_request, source_of, yield_request};
+    use pods_samples::routing::{
+        hosts_of, hosts_with_state, routed_request, source_of, yield_request,
+    };
 
     use super::support::audio::{FakeAudio, PERCENT};
     use super::support::bluez::ADAPTER_ADDRESS as OWN;
@@ -207,6 +209,17 @@ mod tests {
         player.hold_replies(false);
         player.wait_asked(Asked::Pause, HANG_LIMIT);
         player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_host_that_left_and_joins_again_is_announced_to_again() {
+        let (rig, device, _audio) = shared();
+        for state in [0x00, 0x01] {
+            let listed = hosts_with_state(&[(OWN, 0x02), (PEER, state)]);
+            device.pods.send(&listed);
+        }
+        share(&device, 2);
         rig.finish();
     }
 

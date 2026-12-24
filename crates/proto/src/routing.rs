@@ -20,8 +20,10 @@ const KIND_MASK: u8 = 0x0f;
 const KIND_NONE: u8 = 0x00;
 /// Two bytes no code reads, then the count of entries.
 const HOSTS_PREFIX_LEN: usize = 2;
-/// An address in reading order and two bytes no code reads.
+/// An address in reading order, the host's state and a byte no code reads.
 const HOST_ENTRY_LEN: usize = 8;
+/// The state of a connected host; one that joins reads `01`, and one that left stays listed with `00`.
+const HOST_CONNECTED: u8 = 0x02;
 
 /// The key by which the host that takes the audio asks this one to give it up.
 const YIELD_KEY: &[u8] = b"SetOwnershipToFalse";
@@ -68,21 +70,18 @@ pub fn source(sdu: &[u8]) -> Option<AudioSource> {
     })
 }
 
-/// Sample input: `04 00 04 00 2e 00 00 00 01 02 00 00 00 00 02 02 01`, one host, 02:00:00:00:00:02; none when an entry is cut.
+/// Sample input: `04 00 04 00 2e 00 00 00 01 02 00 00 00 00 02 02 01`, one connected host, 02:00:00:00:00:02; none when an entry is cut.
 #[must_use]
 pub fn hosts(sdu: &[u8]) -> Option<Vec<BdAddr>> {
     let body = body_of(sdu, HOSTS_OPCODE)?;
     let (&count, entries) = body.get(HOSTS_PREFIX_LEN..)?.split_first()?;
     let count = usize::from(count);
-    let hosts: Vec<BdAddr> = entries
-        .as_chunks::<HOST_ENTRY_LEN>()
-        .0
-        .iter()
-        .take(count)
-        .filter_map(|entry| entry.first_chunk::<ADDRESS_LEN>())
-        .map(|address| BdAddr::from(*address))
-        .collect();
-    (hosts.len() == count).then_some(hosts)
+    let entries = entries.as_chunks::<HOST_ENTRY_LEN>().0.get(..count)?;
+    let connected = entries.iter().filter_map(|entry| {
+        let (address, rest) = entry.split_first_chunk::<ADDRESS_LEN>()?;
+        (rest.first() == Some(&HOST_CONNECTED)).then(|| BdAddr::from(*address))
+    });
+    Some(connected.collect())
 }
 
 /// Why another host asks this one to give up the audio.
@@ -203,7 +202,9 @@ fn text(address: BdAddr) -> String {
 
 #[cfg(test)]
 mod tests {
-    use pods_samples::routing::{hosts_of, routed_request, source_of, yield_request};
+    use pods_samples::routing::{
+        hosts_of, hosts_with_state, routed_request, source_of, yield_request,
+    };
     use proptest::prelude::*;
 
     use super::*;
@@ -246,6 +247,14 @@ mod tests {
         let expected = vec![BdAddr::from(OWN), BdAddr::from(PEER)];
         assert_eq!(hosts(&hosts_of(&[OWN, PEER])), Some(expected));
         assert_eq!(hosts(&hosts_of(&[])), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_host_that_left_or_still_joins_is_not_connected() {
+        for state in [0x00, 0x01] {
+            let listed = hosts_with_state(&[(OWN, 0x02), (PEER, state)]);
+            assert_eq!(hosts(&listed), Some(vec![BdAddr::from(OWN)]));
+        }
     }
 
     #[test]
