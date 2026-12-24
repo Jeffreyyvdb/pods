@@ -84,6 +84,7 @@ impl Kept {
             connection,
             inputs,
             candidates,
+            adapters: super::BTreeMap::new(),
             errors: &mut self.errors,
             retry: None,
             calls: &mut self.calls,

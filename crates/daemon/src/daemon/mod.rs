@@ -294,7 +294,7 @@ async fn claim(socket: &Path) -> Result<File, ExitCode> {
     }
 }
 
-/// The interface, the notifier fallback and the media adapter on one session connection; with no session bus none run.
+/// The interface, the notifier fallback, the media adapter and its watch on one session connection; with no session bus none run.
 async fn session_bus(
     hub: Hub,
     link: mpsc::Sender<link::Input>,
@@ -315,7 +315,12 @@ async fn session_bus(
         }
     };
     let interface = dbus::serve(connection.clone(), hub);
-    both(interface, media::run(connection, link, media_queue)).await;
+    let players = both(
+        media::watch(connection.clone(), link.clone()),
+        media::run(connection, link, media_queue),
+    );
+    // Boxed, as the two adapters' futures are too large to hold in this one.
+    both(interface, Box::pin(players)).await;
 }
 
 /// Runs both to their ends inside this task, so an abort drops both, and the connection with them.

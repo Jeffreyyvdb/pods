@@ -10,7 +10,7 @@ use pods_proto::packets::REQUEST_PROXIMITY_KEYS;
 use std::time::Duration;
 
 use super::commands::Setting;
-use super::{Action, Machine, Phase, Signal};
+use super::{Action, Machine, Phase, Routing, Signal};
 use crate::state::State;
 
 /// Proximity keys and the BlueZ device that supplied them.
@@ -47,6 +47,9 @@ impl Machine {
                 state.ear = report;
                 Vec::new()
             }
+            Incoming::Control(control) if control.id == ControlId::OWNS_AUDIO => {
+                self.routing(Routing::Owned(control.owns_audio()))
+            }
             Incoming::Control(control) => {
                 let settings = &mut self.channel_settings;
                 match Setting::read(control) {
@@ -75,6 +78,25 @@ impl Machine {
                 .into_iter()
                 .collect(),
             Incoming::UplinkState(uplink) => vec![Action::Signal(Signal::Uplink(uplink))],
+            Incoming::Source(source) => {
+                let peer = source
+                    .host
+                    .is_some_and(|host| self.own.is_some_and(|own| own != host));
+                // The marker speaks of the named host's uplink, so another host's microphone is not this one's.
+                let uplink = source.uplink.filter(|_| !peer || !source.playing);
+                let mut actions =
+                    Vec::from_iter(uplink.map(|uplink| Action::Signal(Signal::Uplink(uplink))));
+                actions.extend(self.routing(Routing::PeerPlays(peer && source.playing)));
+                actions
+            }
+            Incoming::Hosts(hosts) => match self.own {
+                Some(own) if hosts.contains(&own) => {
+                    let peers = hosts.into_iter().filter(|host| *host != own).collect();
+                    self.routing(Routing::Hosts { own, peers })
+                }
+                Some(_) | None => Vec::new(),
+            },
+            Incoming::YieldAsked => self.routing(Routing::YieldAsked),
             Incoming::Awareness(awareness) => vec![Action::Signal(Signal::Awareness(awareness))],
             Incoming::Uplink(_) | Incoming::Other { .. } | Incoming::Foreign => Vec::new(),
         }
@@ -82,6 +104,14 @@ impl Machine {
 }
 
 impl Machine {
+    fn routing(&self, routing: Routing) -> Vec<Action> {
+        // corner: without its own address this host cannot tell itself from another one.
+        if self.own.is_none() {
+            return Vec::new();
+        }
+        vec![Action::Signal(Signal::Routing(routing))]
+    }
+
     /// Takes every report a passed hold held back, so the state ends on the pods' last report.
     pub(super) fn release_held(&mut self, state: &mut State, now: Duration) {
         let settings = &mut self.channel_settings;

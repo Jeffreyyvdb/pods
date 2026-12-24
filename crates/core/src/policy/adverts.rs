@@ -75,6 +75,8 @@ pub(super) struct Adverts {
     pending_worn_confirm: Option<BdAddr>,
     /// The case percent the last advert decrypted, until the driver takes it.
     case_reading: Option<Charge>,
+    /// The adapter bears Apple's identity, so the pods keep another host's connection when this one joins.
+    shares: bool,
     /// Why the last wear edge dialed nothing, until the policy logs it.
     skipped: Option<&'static str>,
 }
@@ -90,6 +92,10 @@ impl Adverts {
     /// The device the saved keys were bound to, when they record one.
     pub(super) fn device(&self) -> Option<BdAddr> {
         self.keys.as_ref().and_then(|saved| saved.device)
+    }
+
+    pub(super) const fn set_shares(&mut self, shares: bool) {
+        self.shares = shares;
     }
 
     pub(super) const fn take_case_reading(&mut self) -> Option<Charge> {
@@ -120,12 +126,13 @@ impl Adverts {
         }
         let device = saved.device?;
         let worn = state.ear.any_in_ear();
+        let open = self.shares || connection == ConnectionState::Disconnected;
         let edge = self.was_worn.replace(worn) == Some(false) && worn;
         self.clear_hold(worn, in_case, now);
         if !worn {
             self.cancel_recovery();
             self.worn_drop_attempts = 0;
-        } else if connection != ConnectionState::Disconnected {
+        } else if !open {
             match &mut self.worn_drop {
                 // It may be this host's own connection; a real drop changes the bytes, so a new advert confirms it.
                 Some(drop) if drop.suspended => {
@@ -142,11 +149,20 @@ impl Adverts {
         {
             drop.confirmed = true;
         }
+        // Pods that just joined another host can refuse the first dial, and their adverts may not change again.
+        if edge && self.shares && !self.manual_hold {
+            self.worn_drop = Some(WornDrop {
+                device,
+                since: now,
+                confirmed: true,
+                suspended: false,
+            });
+        }
         let recover = self.worn_drop_due(device, now);
         let cooled = self.last_connect.is_none_or(|last| {
             now.saturating_sub(last) >= Duration::from_millis(CONNECT_COOLDOWN_MS)
         });
-        let skipped = if connection != ConnectionState::Disconnected {
+        let skipped = if !open {
             Some("the advert does not report disconnection")
         } else if self.manual_hold {
             Some("held after a disconnect")
@@ -347,7 +363,8 @@ impl Adverts {
                 self.interrupt_wear_observation();
             }
             Signal::Down => self.link_up = false,
-            Signal::Lost { .. } | Signal::Uplink(_) | Signal::Awareness(_) => {}
+            Signal::Lost { .. } | Signal::Uplink(_) | Signal::Awareness(_) | Signal::Routing(_) => {
+            }
             Signal::Keys(keys) => {
                 if self.keys.as_ref() != Some(keys) {
                     self.interrupt_wear_observation();

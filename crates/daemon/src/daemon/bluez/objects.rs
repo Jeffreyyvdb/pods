@@ -8,7 +8,10 @@ use pods_proto::model::{Product, product, product_of_modalias};
 use zbus::{Array, OwnedVariant, Variant};
 
 use super::AAP_UUID;
-use crate::daemon::link::DeviceEvent;
+use crate::daemon::link::{DeviceEvent, Host};
+
+/// Bluetooth SIG company 0x004C, whatever the product.
+const APPLE_MODALIAS: &str = "bluetooth:v004Cp";
 
 /// A signal names only the properties that changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,9 +66,7 @@ impl Properties {
         let value = |name: &str| properties.get(name).map(|value| &**value);
         let modalias = value("Modalias").and_then(|modalias| <&str>::try_from(modalias).ok());
         Self {
-            address: value("Address")
-                .and_then(|address| <&str>::try_from(address).ok())
-                .and_then(|address| address.parse().ok()),
+            address: address(properties),
             kind: value("UUIDs")
                 .and_then(lists_aap)
                 .map(|lists_aap| kind(lists_aap, modalias)),
@@ -74,6 +75,24 @@ impl Properties {
             bonded: value("Bonded").and_then(|bonded| bool::try_from(bonded).ok()),
         }
     }
+}
+
+/// Sample input: `{"Address": <"02:00:00:00:00:01">, "Modalias": <"bluetooth:v004Cp0000d0000">}`, an adapter that `DeviceID` in BlueZ's `main.conf` gives Apple's identity.
+pub(super) fn host(adapter: &HashMap<String, OwnedVariant>) -> Option<Host> {
+    let modalias = adapter
+        .get("Modalias")
+        .and_then(|modalias| <&str>::try_from(&**modalias).ok());
+    Some(Host {
+        own: address(adapter)?,
+        shares: modalias.is_some_and(|modalias| modalias.starts_with(APPLE_MODALIAS)),
+    })
+}
+
+fn address(properties: &HashMap<String, OwnedVariant>) -> Option<BdAddr> {
+    <&str>::try_from(&**properties.get("Address")?)
+        .ok()?
+        .parse()
+        .ok()
 }
 
 /// A device that lists `AAP_UUID` is pods unless its `Modalias` names a Beats product; one that does not parse names none.

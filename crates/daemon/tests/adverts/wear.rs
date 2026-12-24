@@ -26,6 +26,8 @@ const IN_CASE_HEADER: [u8; HEADER_LEN] = [
     0x07, 0x19, 0x01, 0x27, 0x20, 0x60, 0x88, 0x47, 0x08, 0x00, 0x04,
 ];
 const CONNECTION_AT: usize = 10;
+/// The connection byte of pods that play music from a host.
+const MUSIC: u8 = 0x05;
 /// The daemon's 30 s `CALL_TIMEOUT_MS`, past which a call BlueZ never answers fails.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -52,6 +54,38 @@ fn a_wear_edge_connects_the_paired_device_through_bluez() {
     rig.wait_filled();
     assert_eq!(logged(&mut rig, "link: connect when worn"), 1);
     rig.finish();
+}
+
+#[test]
+fn a_wear_edge_joins_pods_another_host_uses_only_under_apples_identity() {
+    for apple in [false, true] {
+        let mut rig = keyed();
+        if apple {
+            rig.bluez().bear_apple_identity();
+        }
+        let _device = wear_pods(&mut rig);
+        rig.start();
+        wait_intake(&rig, "listening");
+        let out = marked_out();
+        let advertiser = rig.bluez().advertise(&out.address, &out.data);
+        rig.wait_status("the out-of-ear advert", |status| {
+            status["case"]["level"] == 10
+        });
+        let mut elsewhere = disconnected_worn_header();
+        elsewhere[CONNECTION_AT] = MUSIC;
+        advertiser.update(&ours(elsewhere, PAYLOAD).data);
+        rig.wait_status("the worn advert", |status| {
+            status["right"]["in_ear"] == true
+        });
+        if apple {
+            wait_for("BlueZ Connect to the shared pods", || wear_call(&rig));
+            rig.wait_filled();
+        } else {
+            pause(QUIET);
+            assert!(wear_call(&rig).is_none(), "taken from another host");
+        }
+        rig.finish();
+    }
 }
 
 #[test]

@@ -154,6 +154,7 @@ impl Node {
             | Fact::Audio(_)
             | Fact::Paused(..)
             | Fact::PauseCut(_)
+            | Fact::Playback(_)
             | Fact::Advert(_)
             | Fact::Monitor(_)
             | Fact::Dictation(_) => {}

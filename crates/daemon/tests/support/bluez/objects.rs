@@ -13,8 +13,8 @@ use super::calls::record;
 use super::monitor::{MANAGER_INTERFACE, Monitors};
 use super::transport::{TRANSPORT_INTERFACE, Transports};
 use super::{
-    ADAPTER_INTERFACE, AdapterPath, Answer, Bluez, Call, DEVICE_INTERFACE, DeviceMethod,
-    DevicePath, FAILED, OBJECT_MANAGER, PROPERTIES, TransportPath, UNKNOWN,
+    ADAPTER_ADDRESS, ADAPTER_INTERFACE, AdapterPath, Answer, Bluez, Call, DEVICE_INTERFACE,
+    DeviceMethod, DevicePath, FAILED, OBJECT_MANAGER, PROPERTIES, TransportPath, UNKNOWN,
 };
 
 const ADAPTER_PREFIX: &str = "/org/bluez/";
@@ -59,6 +59,8 @@ pub(super) struct Objects {
 pub(super) struct Adapter {
     pub(super) path: String,
     pub(super) powered: bool,
+    /// Whether its `Modalias` names Apple.
+    apple: bool,
 }
 
 pub(super) struct Device {
@@ -93,6 +95,7 @@ impl Bluez {
         let adapter = Adapter {
             path: format!("{ADAPTER_PREFIX}{name}"),
             powered: true,
+            apple: false,
         };
         let interfaces = HashMap::from([(ADAPTER_INTERFACE.to_owned(), adapter.properties())]);
         let path = adapter.path.clone();
@@ -109,6 +112,13 @@ impl Bluez {
             &(object(&path), interfaces),
         );
         AdapterPath(path)
+    }
+
+    /// Gives every adapter Apple's identity, as `DeviceID` in `main.conf` does before BlueZ starts.
+    pub(crate) fn bear_apple_identity(&self) {
+        for adapter in &mut self.lock().adapters {
+            adapter.apple = true;
+        }
     }
 
     /// Powers the adapter on or off and emits `PropertiesChanged` for it; an adapter off hears no advert.
@@ -464,7 +474,18 @@ impl Objects {
 
 impl Adapter {
     fn properties(&self) -> HashMap<String, OwnedVariant> {
-        HashMap::from([("Powered".to_owned(), OwnedVariant::from(self.powered))])
+        let vendor = if self.apple { "004C" } else { "1D6B" };
+        HashMap::from([
+            (
+                "Modalias".to_owned(),
+                OwnedVariant::from(Str::from(format!("bluetooth:v{vendor}p0000d0000"))),
+            ),
+            ("Powered".to_owned(), OwnedVariant::from(self.powered)),
+            (
+                "Address".to_owned(),
+                OwnedVariant::from(Str::from(octets(BdAddr::from(ADAPTER_ADDRESS), ":"))),
+            ),
+        ])
     }
 }
 

@@ -56,6 +56,9 @@ service still starts but without its filesystem sandboxing.
   putting a bud in your ear reconnects them. Auto connect needs the same
   BlueZ setting as the case battery and an adapter that can monitor
   advertisements.
+- **Switching with an iPhone.** Press play on either one and the AirPods move
+  to it, while the other pauses. Needs a one-time BlueZ setting and a new
+  pairing. [More below](#switch-between-an-iphone-and-this-computer).
 - **Notifications.** A low battery warning when a bud or the case falls to
   10 percent or below off charge, and a notice when the AirPods drop while you
   wear them. Uses Omarchy notifications when available and falls back to
@@ -357,6 +360,29 @@ while the AirPods are away, and how auto connect knows you put a bud in. It
 needs a Bluetooth adapter that can monitor advertisements, and AirPods that
 have connected once while Pods was running. The installer prints a reminder
 when it is off.
+
+### Switch between an iPhone and this computer
+
+AirPods stay connected to two devices at once only when both present themselves
+as Apple devices. Add the identity to the `[General]` section of
+`/etc/bluetooth/main.conf`, then restart Bluetooth with
+`sudo systemctl restart bluetooth`:
+
+```ini
+[General]
+DeviceID = bluetooth:004C:0000:0000
+```
+
+Remove the AirPods from this computer and pair them again, since they remember
+the identity from their pairing. Every Bluetooth device you connect sees this
+identity, not only the AirPods. No Apple account is involved.
+
+- Starting a media player here takes the AirPods when they are the default
+  output and you wear them. If the other device is still playing, pause it first.
+- Starting audio on the other device pauses the players here. They stay paused
+  until you play them again.
+- The first time the other device joins, the link here can drop for about ten
+  seconds.
 
 ### Stem track controls (`mpris-proxy`)
 

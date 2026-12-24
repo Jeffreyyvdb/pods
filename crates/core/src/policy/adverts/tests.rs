@@ -11,7 +11,7 @@ use pods_proto::model::Model;
 use pods_samples::advert::{HEADER_LEN, Keys, SEALED_LEN, advert_of};
 use pods_samples::{IDENTITY_KEY, PAYLOAD_KEY};
 
-use super::{MonitorFact, Sighting};
+use super::{MonitorFact, Sighting, WORN_DROP_BACKOFF_MS};
 use crate::link::{SavedKeys, Signal};
 use crate::policy::sleep::RESUME_SETTLE_MS;
 use crate::policy::tests::{device, sample_keys as keys};
@@ -110,6 +110,32 @@ fn only_a_disconnected_wear_edge_asks_to_connect() {
         );
         assert!(state.ear.any_in_ear());
     }
+}
+
+#[test]
+fn shared_pods_are_joined_from_another_host_and_dialed_again_until_linked() {
+    let (mut policy, mut state) = listening();
+    policy.set_shares(true);
+    let mut see = |advert, ms| see_advert(&mut policy, &mut state, advert, ms);
+    assert!(!see(out_of_ear(false), 0));
+    assert!(see(worn_with_connection(0x05), 1), "joined while it plays");
+    let second = Duration::from_millis(1 + WORN_DROP_BACKOFF_MS[1]);
+    assert_eq!(policy.deadline(), Some(second));
+    assert_eq!(policy.worn_drop_due(&state, second), Some(device()));
+    let up = Fact::Link(Signal::Up { device: device() });
+    let _effects = policy.step(&state, up, second);
+    assert_eq!(policy.deadline(), None);
+}
+
+#[test]
+fn shared_pods_stay_apart_after_a_manual_disconnect() {
+    let (mut policy, mut state) = listening();
+    policy.set_shares(true);
+    policy.manual_disconnect();
+    let mut see = |advert, ms| see_advert(&mut policy, &mut state, advert, ms);
+    assert!(!see(out_of_ear(false), 0));
+    assert!(!see(worn_with_connection(0x05), 1));
+    assert_eq!(policy.deadline(), None);
 }
 
 #[test]

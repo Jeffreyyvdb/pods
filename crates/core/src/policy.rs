@@ -6,6 +6,7 @@ mod battery;
 pub mod dictation;
 mod ducking;
 mod ear;
+mod handoff;
 pub mod mic;
 pub mod notices;
 pub mod route;
@@ -28,6 +29,8 @@ pub use dictation::{DictationFact, DictationRequest};
 use ducking::Ducking;
 use ear::Ear;
 pub use ear::{BOTH_OUT_SETTLE_MS, Era, MediaRequest, PAUSED_MAX, PlayerOwner};
+use handoff::Handoff;
+pub use handoff::{HandoffRequest, Playback};
 use mic::Mic;
 pub use mic::{MicFact, MicRequest, OpenId, UplinkRequest};
 use notices::Notice;
@@ -49,6 +52,8 @@ pub enum Fact {
     Paused(Era, Vec<PlayerOwner>),
     /// The link's loss count moved before a pause of that era ended, so it may have left a player playing.
     PauseCut(Era),
+    /// From the media adapter's watch of the desktop's players.
+    Playback(Playback),
     Advert(Sighting),
     Monitor(MonitorFact),
     Mic(MicFact),
@@ -66,6 +71,8 @@ pub enum Effect {
     /// A pair the pods answered with; the driver hands it to the writer of `keys.json`.
     StoreKeys(SavedKeys),
     Media(MediaRequest),
+    /// Written on the open channel; a closed channel drops it.
+    Handoff(HandoffRequest),
     /// Whether the BlueZ advert monitor is wanted; `true` again after a wake asks for it anew.
     Monitor(bool),
     /// Written on the open channel; a closed channel drops it.
@@ -86,6 +93,7 @@ pub struct Policy {
     low_battery: Latches,
     suspend: Suspend,
     ear: Ear,
+    handoff: Handoff,
     adverts: Adverts,
     ducking: Ducking,
     mic: Mic,
@@ -131,6 +139,11 @@ impl Policy {
         now: Duration,
     ) -> Option<BdAddr> {
         self.adverts.read(state, sighting, active_device, now)
+    }
+
+    /// Whether the pods stay with another host when this one connects, so worn pods in use elsewhere are joined.
+    pub const fn set_shares(&mut self, shares: bool) {
+        self.adverts.set_shares(shares);
     }
 
     pub fn worn_drop(&mut self, device: BdAddr, now: Duration) {
@@ -217,6 +230,7 @@ impl Policy {
                 | Signal::Lost { .. }
                 | Signal::Keys(_)
                 | Signal::Awareness(_)
+                | Signal::Routing(_)
                 | Signal::Uplink(UplinkState::Stopped),
             )
             | Fact::Advert(_)
@@ -227,6 +241,7 @@ impl Policy {
             | Fact::Audio(_)
             | Fact::Paused(..)
             | Fact::PauseCut(_)
+            | Fact::Playback(_)
             | Fact::Mic(_)
             | Fact::Dictation(_)
             | Fact::Exit => {}
@@ -239,6 +254,7 @@ impl Policy {
         self.card.step(&fact, state.audio_server, now);
         let mic = self.step_mic(state, &fact, now);
         let ducking = self.ducking.step_at(state, &fact, now);
+        let handoff = self.handoff.step(state, &fact);
         let monitor = if let Fact::Link(signal) = &fact {
             self.adverts.follow(signal)
         } else {
@@ -289,11 +305,21 @@ impl Policy {
                 self.adverts.cancel_recovery();
                 Vec::new()
             }
-            Fact::Monitor(_) | Fact::Mic(_) | Fact::Dictation(_) => Vec::new(),
+            Fact::Monitor(_) | Fact::Playback(_) | Fact::Mic(_) | Fact::Dictation(_) => Vec::new(),
         };
         effects.extend(monitor);
         effects.extend(ducking);
         effects.extend(mic);
+        for step in handoff {
+            effects.push(match step {
+                handoff::Step::Ask(request) => Effect::Handoff(request),
+                handoff::Step::Yield => {
+                    // A bud put back must not start players over the other host's audio.
+                    self.ear.paused.clear();
+                    Effect::Media(MediaRequest::Yield)
+                }
+            });
+        }
         // After the fact, so a window that closes with the link up is forgotten in the same step.
         if state.connected {
             self.suspend.relinked();

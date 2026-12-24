@@ -1,5 +1,8 @@
 //! Packets to state: one test per row of the table, plus the bounds every packet keeps.
 
+use std::time::Duration;
+
+use pods_proto::addr::BdAddr;
 use pods_proto::battery::{Charge, Component};
 use pods_proto::control::{ControlCommand, ControlId};
 use pods_proto::ear::{EarPlacement, EarReport};
@@ -8,13 +11,14 @@ use pods_proto::noise::NoiseMode;
 use pods_proto::packet::{Incoming, classify};
 
 use pods_proto::uplink::UplinkState;
+use pods_samples::routing::{hosts_of, source_of, yield_request};
 use pods_samples::uplink::{session_marker, state_marker};
 use pods_samples::{IDENTITY_KEY, PAYLOAD_KEY, keys_of};
 
 use super::sim::{Answer, Input, NO_ACTIONS, Sim, addr, ms};
 use crate::command::tests::level;
 use crate::link::ladder::Attempt;
-use crate::link::{Phase, SavedKeys, Signal};
+use crate::link::{Action, Machine, Phase, Routing, SavedKeys, Signal};
 use crate::state::State;
 
 /// The longest random packet, one receive buffer.
@@ -262,7 +266,7 @@ fn unknown_opcodes_and_bad_packets_change_nothing() {
         .filter(|packet| {
             matches!(
                 classify(packet),
-                Ok(Incoming::Other { .. } | Incoming::UplinkState(_))
+                Ok(Incoming::Other { .. } | Incoming::Source(_) | Incoming::Hosts(_))
             )
         })
         .collect();
@@ -435,4 +439,68 @@ fn the_keys_are_asked_on_each_metadata_and_a_reply_that_parses_is_signalled() {
     sim.feed(Input::Packet(pods_samples::metadata()));
     assert_eq!(sim.last(), ["Send(keys)"]);
     sim.check();
+}
+
+#[test]
+fn routing_reports_become_signals_only_with_the_own_address_known() {
+    const OWN: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xaa];
+    const PEER: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xbb];
+    let reports = [
+        hosts_of(&[OWN, PEER]),
+        source_of(PEER, 0x02),
+        source_of(OWN, 0x02),
+        yield_request(PEER),
+        ControlCommand::own_audio(true).encode(),
+    ];
+    let routed = |own: Option<BdAddr>| -> Vec<Routing> {
+        let mut machine = Machine::new();
+        if let Some(own) = own {
+            machine.set_own_address(own);
+        }
+        let mut state = State::default();
+        let actions = reports
+            .iter()
+            .flat_map(|sdu| machine.report(&mut state, sdu, Duration::ZERO));
+        actions
+            .filter_map(|action| match action {
+                Action::Signal(Signal::Routing(routing)) => Some(routing),
+                Action::OpenChannel(_)
+                | Action::CloseChannel
+                | Action::Send(_)
+                | Action::Sweep
+                | Action::Call { .. }
+                | Action::Resolve { .. }
+                | Action::Signal(_) => None,
+            })
+            .collect()
+    };
+    assert_eq!(routed(None), []);
+    let own = BdAddr::from(OWN);
+    let peers = vec![BdAddr::from(PEER)];
+    assert_eq!(
+        routed(Some(own)),
+        [
+            Routing::Hosts { own, peers },
+            Routing::PeerPlays(true),
+            Routing::PeerPlays(false),
+            Routing::YieldAsked,
+            Routing::Owned(true),
+        ]
+    );
+}
+
+#[test]
+fn another_hosts_microphone_is_not_this_hosts_uplink() {
+    const OWN: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xaa];
+    const PEER: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xbb];
+    let mut machine = Machine::new();
+    machine.set_own_address(BdAddr::from(OWN));
+    let mut state = State::default();
+    let mut uplink = |host| {
+        let sdu = source_of(host, 0x22);
+        let actions = machine.report(&mut state, &sdu, Duration::ZERO);
+        actions.contains(&Action::Signal(Signal::Uplink(UplinkState::Running)))
+    };
+    assert!(!uplink(PEER));
+    assert!(uplink(OWN));
 }

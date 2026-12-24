@@ -143,7 +143,9 @@ impl Ducking {
             }
             Fact::Link(Signal::Awareness(Awareness::Ended)) | Fact::Exit => self.restore(),
             Fact::Changed if !state.conversational_awareness => self.restore(),
-            Fact::Link(Signal::Awareness(_) | Signal::Keys(_) | Signal::Uplink(_))
+            Fact::Link(
+                Signal::Awareness(_) | Signal::Keys(_) | Signal::Uplink(_) | Signal::Routing(_),
+            )
             | Fact::Audio(
                 AudioFact::Up
                 | AudioFact::Sink(_)
@@ -160,6 +162,7 @@ impl Ducking {
             | Fact::Tick
             | Fact::Paused(..)
             | Fact::PauseCut(_)
+            | Fact::Playback(_)
             | Fact::Advert(_)
             | Fact::Monitor(_)
             | Fact::Mic(_)

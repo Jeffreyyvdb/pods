@@ -1,5 +1,6 @@
 //! Sorts one control channel SDU by its header and opcode to that opcode's parser.
 
+use crate::addr::BdAddr;
 use crate::awareness::{self, Awareness};
 use crate::battery::BatteryReport;
 use crate::control::ControlCommand;
@@ -7,8 +8,9 @@ use crate::ear::EarReport;
 use crate::error::{HEADER_LEN, ParseError, Parser};
 use crate::keys::ProximityKeys;
 use crate::metadata::Metadata;
+use crate::routing::{self, AudioSource, HOSTS_OPCODE, RECEIVED_OPCODE, SOURCE_OPCODE};
 use crate::uplink::UplinkState;
-use crate::uplink::state::{self, SESSION_OPCODE, STATE_OPCODE};
+use crate::uplink::state::{self, SESSION_OPCODE};
 
 /// Starts every packet the pods send after the handshake; the opcode follows.
 pub const ACCESSORY_HEADER: [u8; 4] = [0x04, 0x00, 0x04, 0x00];
@@ -32,8 +34,14 @@ pub enum Incoming<'a> {
     Awareness(Awareness),
     /// The whole packet, for `UplinkPacket::parse`.
     Uplink(&'a [u8]),
-    /// One of the two markers by which the pods say whether the uplink runs.
+    /// The session marker, by which the pods say whether the uplink runs.
     UplinkState(UplinkState),
+    /// Whose audio plays, which also carries the uplink's other marker.
+    Source(AudioSource),
+    /// Every host connected to the pods, this one included.
+    Hosts(Vec<BdAddr>),
+    /// Another host asks this one to give up the audio.
+    YieldAsked,
     Other {
         opcode: u16,
     },
@@ -63,10 +71,12 @@ pub fn classify(sdu: &[u8]) -> Result<Incoming<'_>, ParseError> {
             awareness::parse(sdu).map_or(Incoming::Other { opcode }, Incoming::Awareness)
         }
         OPCODE_UPLINK => Incoming::Uplink(sdu),
-        STATE_OPCODE | SESSION_OPCODE => match state::parse(sdu) {
-            Some(state) => Incoming::UplinkState(state),
-            None => Incoming::Other { opcode },
-        },
+        SESSION_OPCODE => {
+            state::parse(sdu).map_or(Incoming::Other { opcode }, Incoming::UplinkState)
+        }
+        SOURCE_OPCODE => routing::source(sdu).map_or(Incoming::Other { opcode }, Incoming::Source),
+        HOSTS_OPCODE => routing::hosts(sdu).map_or(Incoming::Other { opcode }, Incoming::Hosts),
+        RECEIVED_OPCODE if routing::asks_to_yield(sdu) => Incoming::YieldAsked,
         opcode => Incoming::Other { opcode },
     })
 }
@@ -214,14 +224,16 @@ mod tests {
     fn an_uplink_marker_is_its_state_and_any_other_packet_of_its_opcode_is_other() {
         for (running, state) in [(false, UplinkState::Stopped), (true, UplinkState::Running)] {
             let marker = pods_samples::uplink::state_marker(running);
-            assert_eq!(classify(&marker), Ok(Incoming::UplinkState(state)));
+            let Ok(Incoming::Source(source)) = classify(&marker) else {
+                panic!("the state marker is not a source: {marker:02x?}");
+            };
+            assert_eq!(source.uplink, Some(state));
             let marker = pods_samples::uplink::session_marker(running);
             assert_eq!(classify(&marker), Ok(Incoming::UplinkState(state)));
         }
         for (other, opcode) in [
             ("04 00 04 00 0e 00", 0x000e),
             ("04 00 04 00 0e 00 00 00 00 00", 0x000e),
-            ("04 00 04 00 0e 00 02 00 00 00 00 01 12", 0x000e),
             ("04 00 04 00 55 00", 0x0055),
             ("04 00 04 00 55 00 01 01 00 33", 0x0055),
         ] {
@@ -237,7 +249,7 @@ mod tests {
     fn the_first_burst_classifies_without_an_error() {
         let burst = pods_samples::first_burst();
         assert_eq!(burst.len(), 38);
-        let mut counts = [0_usize; 6];
+        let mut counts = [0_usize; 7];
         let mut others = Vec::new();
         for sdu in &burst {
             match classify(sdu).unwrap() {
@@ -250,17 +262,21 @@ mod tests {
                 Incoming::Awareness(_) => panic!("the first burst carries no awareness report"),
                 Incoming::Uplink(_) => panic!("the first burst carries no uplink packet"),
                 Incoming::Keys(_) => panic!("the first burst carries no proximity keys"),
-                Incoming::UplinkState(state) => {
-                    assert_eq!(state, UplinkState::Stopped);
+                Incoming::UplinkState(_) => panic!("the first burst carries no session marker"),
+                Incoming::YieldAsked => panic!("the first burst carries no routing message"),
+                Incoming::Source(source) => {
+                    assert_eq!(source.uplink, Some(UplinkState::Stopped));
                     counts[5] += 1;
+                }
+                Incoming::Hosts(hosts) => {
+                    assert_eq!(hosts, []);
+                    counts[6] += 1;
                 }
             }
         }
-        assert_eq!(counts, [1, 1, 22, 1, 1, 1]);
+        assert_eq!(counts, [1, 1, 22, 1, 1, 1, 2]);
         others.sort_unstable();
-        let expected = [
-            0x02, 0x08, 0x0c, 0x0c, 0x0c, 0x2b, 0x2e, 0x2e, 0x4e, 0x53, 0x63,
-        ];
+        let expected = [0x02, 0x08, 0x0c, 0x0c, 0x0c, 0x2b, 0x4e, 0x53, 0x63];
         assert_eq!(others, expected);
     }
 }

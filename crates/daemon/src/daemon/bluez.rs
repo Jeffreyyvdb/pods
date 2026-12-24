@@ -6,7 +6,7 @@ mod objects;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::poll_fn;
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
@@ -28,11 +28,11 @@ use zbus::zvariant::Type;
 use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant};
 
 use super::dbus::failure;
-use super::link::{DeviceEvent, DisconnectReason, Input, Request};
+use super::link::{DeviceEvent, DisconnectReason, Host, Input, Request};
 use super::log;
 use calls::Calls;
 use monitor::{APP_PATH, MANAGER_INTERFACE, Monitor};
-use objects::{Candidates, Change, Properties};
+use objects::{Candidates, Change, Properties, host};
 
 /// Listed by a device that offers the AirPods control channel.
 pub(super) const AAP_UUID: &str = "74ec2172-0bad-4d01-8f77-997b2be0722a";
@@ -107,6 +107,7 @@ pub(super) async fn watch(
                     connection,
                     inputs: &inputs,
                     candidates: Candidates::default(),
+                    adapters: BTreeMap::new(),
                     errors: &mut errors,
                     retry: None,
                     calls: &mut calls,
@@ -158,6 +159,8 @@ struct Watcher<'a> {
     connection: Connection,
     inputs: &'a mpsc::Sender<Input>,
     candidates: Candidates,
+    /// What the pods see of each adapter, by its object path.
+    adapters: BTreeMap<String, Host>,
     errors: &'a mut ErrorLog,
     /// Only after a sweep failed with BlueZ on the bus.
     retry: Option<Pin<Box<Sleep>>>,
@@ -296,6 +299,9 @@ impl Watcher<'_> {
                     let fact = self.monitor.manager_added(path.as_str(), &self.connection);
                     tell(self.inputs, fact).await?;
                 }
+                if let Some(own) = interfaces.get(ADAPTER_INTERFACE).and_then(host) {
+                    self.adapters.insert(path.to_string(), own);
+                }
                 interfaces
                     .get(DEVICE_INTERFACE)
                     .map(|device| Change::Device {
@@ -313,6 +319,9 @@ impl Watcher<'_> {
                 if names(MANAGER_INTERFACE) {
                     let fact = self.monitor.manager_removed(path.as_str());
                     tell(self.inputs, fact).await?;
+                }
+                if names(ADAPTER_INTERFACE) {
+                    self.adapters.remove(path.as_str());
                 }
                 names(DEVICE_INTERFACE).then(|| {
                     self.monitor.forget_device(path.as_str());
@@ -464,6 +473,13 @@ impl Watcher<'_> {
             .filter(|(_, interfaces)| interfaces.contains_key(MANAGER_INTERFACE))
             .map(|(path, _)| path.to_string())
             .collect();
+        self.adapters = objects
+            .iter()
+            .filter_map(|(path, interfaces)| {
+                let own = host(interfaces.get(ADAPTER_INTERFACE)?)?;
+                Some((path.to_string(), own))
+            })
+            .collect();
         let devices = objects
             .into_iter()
             .filter_map(|(path, interfaces)| {
@@ -515,11 +531,22 @@ impl Watcher<'_> {
         }
     }
 
+    /// The adapter whose path the device's own begins with, as `/org/bluez/hci0` does `/org/bluez/hci0/dev_..`.
+    fn adapter_of(&self, device: BdAddr) -> Option<Host> {
+        let (adapter, _) = self.candidates.path_of(device)?.rsplit_once('/')?;
+        self.adapters.get(adapter).copied()
+    }
+
     async fn report(&mut self, change: Change) -> ControlFlow<()> {
         if change.names_beats() {
             NOT_AIRPODS_LOGGED.call_once(|| log(NOT_AIRPODS_LOG));
         }
         for event in self.candidates.apply(change) {
+            if let DeviceEvent::Up(device) | DeviceEvent::Down(device) = event
+                && let Some(own) = self.adapter_of(device)
+            {
+                send(self.inputs, DeviceEvent::Host(own)).await?;
+            }
             send(self.inputs, event).await?;
         }
         ControlFlow::Continue(())

@@ -52,6 +52,8 @@ pub enum MediaRequest {
     /// Pause every player that reads `Playing`, and hand the result back with the era.
     PauseAll(Era),
     Play(Vec<PlayerOwner>),
+    /// Pause every player that reads `Playing` and report nothing, as nothing here resumes them.
+    Yield,
 }
 
 /// Whether the pods' sink is the default, by the adapter's last read of it.
@@ -155,7 +157,7 @@ impl Ear {
                     self.settle = Settle::Cut;
                 }
             }
-            Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_) => {}
+            Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_) | Signal::Routing(_) => {}
             Signal::Lost { .. } => {
                 self.sink = Sink::Unlinked;
                 self.settle = Settle::Idle;

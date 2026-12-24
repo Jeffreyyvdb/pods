@@ -9,6 +9,8 @@ const MIN_LEN: usize = 8;
 const FRAME_LEN: usize = 11;
 const STATE_ENABLED: u8 = 0x01;
 const STATE_DISABLED: u8 = 0x02;
+const AUDIO_OWNED: u8 = 0x01;
+const AUDIO_RELEASED: u8 = 0x00;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ControlId(pub u8);
@@ -16,6 +18,8 @@ pub struct ControlId(pub u8);
 impl ControlId {
     /// From `docs/control_commands.md` of librepods-org/librepods: automatic, left or right microphone.
     pub const MIC_SIDE: Self = Self(0x01);
+    /// Value 1 when this host owns the audio, 0 when it does not; no `switch` writes it.
+    pub const OWNS_AUDIO: Self = Self(0x06);
     /// Value is the noise mode plus one.
     pub const NOISE_CONTROL: Self = Self(0x0D);
     pub const ONE_BUD_ANC: Self = Self(0x1B);
@@ -45,6 +49,21 @@ impl ControlCommand {
             id,
             value: [state, 0, 0, 0],
         }
+    }
+
+    /// Claims the pods' audio for this host, or gives it up.
+    #[must_use]
+    pub const fn own_audio(own: bool) -> Self {
+        Self {
+            id: ControlId::OWNS_AUDIO,
+            value: [if own { AUDIO_OWNED } else { AUDIO_RELEASED }, 0, 0, 0],
+        }
+    }
+
+    /// Whether a report of `OWNS_AUDIO` says this host owns the audio.
+    #[must_use]
+    pub const fn owns_audio(&self) -> bool {
+        matches!(self.value, [AUDIO_OWNED, ..])
     }
 
     /// Sample input: `04 00 04 00 09 00 28 01 00 00 00`, header, id, up to four value bytes.

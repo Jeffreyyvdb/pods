@@ -6,6 +6,7 @@ pub mod advert;
 pub mod doap;
 pub mod host;
 pub mod opus;
+pub mod routing;
 pub mod uplink;
 
 /// Starts every packet the pods send after the handshake; the opcode follows.

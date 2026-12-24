@@ -20,6 +20,8 @@ pub(crate) use server::FakeBluez;
 pub(crate) use transport::TransportPath;
 
 /// The service UUID AirPods list, the one the daemon looks for.
+/// Every adapter's own address, by which the pods name this host.
+pub(crate) const ADAPTER_ADDRESS: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xf0];
 pub(crate) const AAP_UUID: &str = "74ec2172-0bad-4d01-8f77-997b2be0722a";
 
 pub(crate) const DEVICE_INTERFACE: &str = "org.bluez.Device1";

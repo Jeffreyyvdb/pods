@@ -27,5 +27,6 @@ pub mod noise;
 pub mod packet;
 pub mod packets;
 pub mod proximity;
+pub mod routing;
 pub mod sdulog;
 pub mod uplink;

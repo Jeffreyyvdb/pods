@@ -25,14 +25,16 @@ use pods_core::link::{
 use pods_core::policy::audio::{AudioFact, AudioRequest, server_after};
 use pods_core::policy::notices::Notice;
 use pods_core::policy::{
-    DictationFact, DictationRequest, Effect, Era, Fact, MicFact, MonitorFact, PlayerOwner, Policy,
-    Sighting, SleepEdge, UplinkRequest, WORN_NO_CONNECT_LINE,
+    DictationFact, DictationRequest, Effect, Era, Fact, HandoffRequest, MicFact, MonitorFact,
+    Playback, PlayerOwner, Policy, Sighting, SleepEdge, UplinkRequest, WORN_NO_CONNECT_LINE,
 };
 use pods_core::prefs::Prefs;
 use pods_core::state::{MicCounts, MicSpan, State};
 use pods_mic::Resync;
 use pods_proto::addr::BdAddr;
+use pods_proto::control::ControlCommand;
 use pods_proto::doap::{doap_mode_off, doap_mode_on};
+use pods_proto::routing;
 use pods_proto::uplink::UplinkPacket;
 use pods_sys::l2cap::{Channel, ChannelError};
 use reports::{log_recorder_left, mic_counts, mic_span};
@@ -66,6 +68,16 @@ const CONNECT_THREAD: &str = "link-connect";
 const EXIT_BEFORE_RESTORE_LINE: &str = "mic: exit before restore";
 const DECODER_RESET_LINE: &str = "mic: decoder reset";
 const RECORDER_LINKED_LINE: &str = "mic: recorder linked";
+const CLAIMED_LINE: &str = "handoff: claimed the audio";
+const RELEASED_LINE: &str = "handoff: released the audio";
+
+/// This machine as the pods see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Host {
+    pub(super) own: BdAddr,
+    /// The adapter bears Apple's identity, under which the pods hold a second host.
+    pub(super) shares: bool,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DeviceEvent {
@@ -75,6 +87,8 @@ pub(super) enum DeviceEvent {
     Lost,
     CallFailed(Call),
     DisconnectReason(BdAddr, DisconnectReason),
+    /// The adapter that holds the device reported next.
+    Host(Host),
 }
 
 #[derive(Debug)]
@@ -96,6 +110,7 @@ pub(super) enum Input {
     Media(Era, Vec<PlayerOwner>),
     /// A pause of that era ended after the count of link losses moved.
     PauseCut(Era),
+    Playback(Playback),
     Advert(Sighting),
     Monitor(MonitorFact),
     Mic(MicFact),
@@ -323,6 +338,10 @@ impl Driver {
             Input::Device(DeviceEvent::DisconnectReason(device, reason)) => {
                 self.take_disconnect_reason(device, reason);
             }
+            Input::Device(DeviceEvent::Host(host)) => {
+                self.machine.set_own_address(host.own);
+                self.policy.set_shares(host.shares);
+            }
             Input::Device(device) => {
                 if let Some(event) = device.event() {
                     self.step(event);
@@ -366,6 +385,7 @@ impl Driver {
             Input::Audio(fact) => self.observe(Fact::Audio(fact)),
             Input::Media(era, paused) => self.observe(Fact::Paused(era, paused)),
             Input::PauseCut(era) => self.observe(Fact::PauseCut(era)),
+            Input::Playback(playback) => self.observe(Fact::Playback(playback)),
             Input::Advert(sighting) => self.observe(Fact::Advert(sighting)),
             Input::Monitor(fact) => self.observe(Fact::Monitor(fact)),
             Input::Mic(fact) => self.observe(Fact::Mic(fact)),
@@ -597,6 +617,7 @@ impl Driver {
             Effect::Audio(request) => audio::offer(&self.outlets.audio, request),
             Effect::StoreKeys(keys) => keys::offer(&self.outlets.keys, keys),
             Effect::Media(request) => self.outlets.media.offer(request),
+            Effect::Handoff(request) => self.hand_off(request),
             Effect::Monitor(wanted) => drop(self.outlets.monitor.send_replace(wanted)),
             Effect::Uplink(request) => {
                 if request == UplinkRequest::Start {
@@ -630,6 +651,24 @@ impl Driver {
                 if let Some(exit) = &mut self.exit {
                     exit.exited = true;
                 }
+            }
+        }
+    }
+
+    fn hand_off(&mut self, request: HandoffRequest) {
+        match request {
+            HandoffRequest::Announce { own, peer } => {
+                for message in routing::announcements(own, peer) {
+                    self.send(&message);
+                }
+            }
+            HandoffRequest::Claim => {
+                log(CLAIMED_LINE);
+                self.send(&ControlCommand::own_audio(true).frame());
+            }
+            HandoffRequest::Release => {
+                log(RELEASED_LINE);
+                self.send(&ControlCommand::own_audio(false).frame());
             }
         }
     }
@@ -768,7 +807,7 @@ impl DeviceEvent {
             Self::Gone(device) => Some(Event::DeviceGone(device)),
             Self::Lost => Some(Event::BluezLost),
             Self::CallFailed(call) => Some(Event::CallFailed(call)),
-            Self::DisconnectReason(..) => None,
+            Self::DisconnectReason(..) | Self::Host(_) => None,
         }
     }
 }

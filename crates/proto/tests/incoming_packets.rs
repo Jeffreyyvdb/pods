@@ -7,6 +7,7 @@ use pods_proto::ear::EarReport;
 use pods_proto::keys::ProximityKeys;
 use pods_proto::metadata::{FIELD_MAX_BYTES, Metadata};
 use pods_proto::packet::{Incoming, classify, opcode_of};
+use pods_proto::routing;
 use pods_proto::uplink::UplinkState;
 use pods_samples::awareness_of;
 use pods_samples::uplink::{session_marker, state_marker};
@@ -16,12 +17,14 @@ const METADATA_HEADER: [u8; 6] = [0x04, 0x00, 0x04, 0x00, 0x1d, 0x00];
 /// Every packet the pods send after the handshake starts with these bytes; the opcode follows.
 const ACCESSORY_HEADER: [u8; 4] = [0x04, 0x00, 0x04, 0x00];
 /// The opcodes that `classify` does not always report as `Other`.
-const ROUTED_OPCODES: [u16; 9] = [
+const ROUTED_OPCODES: [u16; 11] = [
     0x0004,
     0x0006,
     0x0009,
     0x000e,
+    0x0011,
     0x001d,
+    0x002e,
     0x0031,
     awareness::OPCODE,
     0x0055,
@@ -109,10 +112,14 @@ proptest! {
             0x0031 => ProximityKeys::parse(&sdu).map(Incoming::Keys),
             awareness::OPCODE => Ok(awareness::parse(&sdu).map_or(Incoming::Other { opcode }, Incoming::Awareness)),
             0x0058 => Ok(Incoming::Uplink(&sdu)),
-            0x000e | 0x0055 => {
-                let says = if opcode == 0x000e { state_marker_says(&body) } else { session_marker_says(&body) };
-                Ok(says.map_or(Incoming::Other { opcode }, Incoming::UplinkState))
+            0x000e => {
+                let source = routing::source(&sdu);
+                prop_assert_eq!(source.and_then(|source| source.uplink), state_marker_says(&body));
+                Ok(source.map_or(Incoming::Other { opcode }, Incoming::Source))
             }
+            0x0055 => Ok(session_marker_says(&body).map_or(Incoming::Other { opcode }, Incoming::UplinkState)),
+            0x002e => Ok(routing::hosts(&sdu).map_or(Incoming::Other { opcode }, Incoming::Hosts)),
+            0x0011 if routing::asks_to_yield(&sdu) => Ok(Incoming::YieldAsked),
             _ => Ok(Incoming::Other { opcode }),
         };
         prop_assert_eq!(classify(&sdu), expected);

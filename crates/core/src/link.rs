@@ -130,6 +130,21 @@ pub enum Signal {
     Uplink(UplinkState),
     /// The pods reported a Conversation Awareness level.
     Awareness(Awareness),
+    /// The pods said something about the hosts that share them.
+    Routing(Routing),
+}
+
+/// What the pods say about the hosts connected to them; none of it is reported until this host's own address is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Routing {
+    /// This host and every other one connected.
+    Hosts { own: BdAddr, peers: Vec<BdAddr> },
+    /// Whether the audio the pods play comes from another host.
+    PeerPlays(bool),
+    /// Whether this host owns the audio.
+    Owned(bool),
+    /// Another host asks this one to give up the audio.
+    YieldAsked,
 }
 
 /// Where the session is, with the data each state needs.
@@ -212,6 +227,8 @@ pub struct Machine {
     /// Paired AirPods seen, first seen first, at most `KNOWN_MAX`; once full, a new address is not kept.
     known: Vec<BdAddr>,
     last_linked: Option<BdAddr>,
+    /// This host's own address, by which the pods name it among their hosts.
+    own: Option<BdAddr>,
     handshake: Handshake,
     /// A battery report came on this channel, so the notification request needs no repeat.
     battery_seen: bool,
@@ -232,6 +249,11 @@ impl Machine {
     /// The case percent a battery report carried since the last call, once.
     pub const fn take_case_reading(&mut self) -> Option<Charge> {
         self.case_reading.take()
+    }
+
+    /// `own` is the address of the adapter that holds the pods.
+    pub const fn set_own_address(&mut self, own: BdAddr) {
+        self.own = Some(own);
     }
 
     /// Takes one event at `now` and changes `state` in one go; the driver carries out the actions in order.

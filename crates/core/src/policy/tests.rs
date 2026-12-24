@@ -498,7 +498,8 @@ fn asks(effects: Vec<Effect>) -> Vec<Asks> {
                 assert_eq!(players, [player()]);
                 asked.push(PLAY);
             }
-            Effect::Notify(_)
+            Effect::Media(MediaRequest::Yield)
+            | Effect::Notify(_)
             | Effect::Wake
             | Effect::Audio(_)
             | Effect::StoreKeys(_)
@@ -508,6 +509,7 @@ fn asks(effects: Vec<Effect>) -> Vec<Asks> {
             | Effect::ResyncMic
             | Effect::Dictation(_)
             | Effect::Log(_)
+            | Effect::Handoff(_)
             | Effect::Exited => {}
         }
     }

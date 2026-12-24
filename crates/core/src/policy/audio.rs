@@ -143,7 +143,11 @@ pub(super) fn follow(signal: &Signal) -> Option<AudioRequest> {
     match signal {
         Signal::Up { device } => Some(AudioRequest::Follow(Some(*device))),
         Signal::Lost { .. } => Some(AudioRequest::Follow(None)),
-        Signal::Down | Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_) => None,
+        Signal::Down
+        | Signal::Keys(_)
+        | Signal::Uplink(_)
+        | Signal::Awareness(_)
+        | Signal::Routing(_) => None,
     }
 }
 
@@ -200,7 +204,13 @@ pub fn server_after(was: AudioServer, fact: &Fact) -> AudioServer {
         Fact::Link(Signal::Lost { .. }) => AudioServer::Idle,
         Fact::Audio(AudioFact::Up) if was != AudioServer::Idle => AudioServer::Up,
         Fact::Audio(AudioFact::Down) if was != AudioServer::Idle => AudioServer::Down,
-        Fact::Link(Signal::Down | Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_))
+        Fact::Link(
+            Signal::Down
+            | Signal::Keys(_)
+            | Signal::Uplink(_)
+            | Signal::Awareness(_)
+            | Signal::Routing(_),
+        )
         | Fact::Audio(_)
         | Fact::Advert(_)
         | Fact::Monitor(_)
@@ -209,6 +219,7 @@ pub fn server_after(was: AudioServer, fact: &Fact) -> AudioServer {
         | Fact::Tick
         | Fact::Paused(..)
         | Fact::PauseCut(_)
+        | Fact::Playback(_)
         | Fact::Mic(_)
         | Fact::Dictation(_)
         | Fact::Exit => was,
