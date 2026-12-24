@@ -96,7 +96,7 @@ impl Machine {
                 }
                 Some(_) | None => Vec::new(),
             },
-            Incoming::YieldAsked => self.routing(Routing::YieldAsked),
+            Incoming::YieldAsked(why) => self.routing(Routing::YieldAsked(why)),
             Incoming::Awareness(awareness) => vec![Action::Signal(Signal::Awareness(awareness))],
             Incoming::Uplink(_) | Incoming::Other { .. } | Incoming::Foreign => Vec::new(),
         }

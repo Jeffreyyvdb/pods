@@ -25,6 +25,8 @@ const HOST_ENTRY_LEN: usize = 8;
 
 /// The key by which the host that takes the audio asks this one to give it up.
 const YIELD_KEY: &[u8] = b"SetOwnershipToFalse";
+/// The reason an iPhone gives when the pods are put on; one that starts to play was seen to give `Hijackv2`.
+const ROUTED_REASON: &[u8] = b"RoutedToBluetooth";
 
 /// Starts the body of every routing message, before its dictionary.
 const MESSAGE_START: u8 = 0x01;
@@ -83,12 +85,26 @@ pub fn hosts(sdu: &[u8]) -> Option<Vec<BdAddr>> {
     (hosts.len() == count).then_some(hosts)
 }
 
-/// Whether another host asks this one to give up the audio. Sample input: `04 00 04 00 11 00`, the sender's address reversed, then a dictionary that names `SetOwnershipToFalse`.
+/// Why another host asks this one to give up the audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Yield {
+    /// The pods were put on, and the other host need not play anything.
+    Routed,
+    /// Any other reason, such as playback that starts there.
+    Taken,
+}
+
+/// Another host's request to give up the audio. Sample input: `04 00 04 00 11 00`, the sender's address reversed, then a dictionary that names `SetOwnershipToFalse` and may name a reason.
 #[must_use]
-pub fn asks_to_yield(sdu: &[u8]) -> bool {
-    body_of(sdu, RECEIVED_OPCODE).is_some_and(|body| {
-        body.windows(YIELD_KEY.len())
-            .any(|window| window == YIELD_KEY)
+pub fn asks_to_yield(sdu: &[u8]) -> Option<Yield> {
+    let body = body_of(sdu, RECEIVED_OPCODE)?;
+    let names = |key: &[u8]| body.windows(key.len()).any(|window| window == key);
+    names(YIELD_KEY).then(|| {
+        if names(ROUTED_REASON) {
+            Yield::Routed
+        } else {
+            Yield::Taken
+        }
     })
 }
 
@@ -187,7 +203,7 @@ fn text(address: BdAddr) -> String {
 
 #[cfg(test)]
 mod tests {
-    use pods_samples::routing::{hosts_of, source_of, yield_request};
+    use pods_samples::routing::{hosts_of, routed_request, source_of, yield_request};
     use proptest::prelude::*;
 
     use super::*;
@@ -241,10 +257,14 @@ mod tests {
 
     #[test]
     fn only_a_received_message_with_the_key_asks_to_yield() {
-        assert!(asks_to_yield(&yield_request(PEER)));
-        assert!(!asks_to_yield(&hex("04 00 04 00 11 00 bb 00 00 00 00 02")));
+        assert_eq!(asks_to_yield(&yield_request(PEER)), Some(Yield::Taken));
+        assert_eq!(asks_to_yield(&routed_request(PEER)), Some(Yield::Routed));
+        assert_eq!(
+            asks_to_yield(&hex("04 00 04 00 11 00 bb 00 00 00 00 02")),
+            None
+        );
         let [sent, _] = announcements(BdAddr::from(OWN), BdAddr::from(PEER));
-        assert!(!asks_to_yield(&sent));
+        assert_eq!(asks_to_yield(&sent), None);
     }
 
     #[test]

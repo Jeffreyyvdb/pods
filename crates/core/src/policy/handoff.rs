@@ -1,6 +1,7 @@
 //! Shares the pods with another host: claims their audio when a player starts here, and pauses here when the other host takes it.
 
 use pods_proto::addr::BdAddr;
+use pods_proto::routing::Yield;
 
 use super::Fact;
 use super::audio::AudioFact;
@@ -137,8 +138,14 @@ impl Handoff {
                     self.lose(steps);
                 }
             }
-            Routing::YieldAsked if self.peers.is_empty() => {}
-            Routing::YieldAsked => {
+            Routing::YieldAsked(_) if self.peers.is_empty() => {}
+            // Asked whenever the pods are put on, so it never pauses; the other host asks again, or becomes the source, if it plays.
+            Routing::YieldAsked(Yield::Routed) => {
+                if self.ownership == Ownership::Released {
+                    steps.push(Step::Ask(HandoffRequest::Release));
+                }
+            }
+            Routing::YieldAsked(Yield::Taken) => {
                 self.lose(steps);
                 // Sent even when nothing is owned: the other host waits for the pods to pass it on.
                 steps.push(Step::Ask(HandoffRequest::Release));

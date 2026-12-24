@@ -41,7 +41,7 @@ pub enum Incoming<'a> {
     /// Every host connected to the pods, this one included.
     Hosts(Vec<BdAddr>),
     /// Another host asks this one to give up the audio.
-    YieldAsked,
+    YieldAsked(routing::Yield),
     Other {
         opcode: u16,
     },
@@ -76,7 +76,9 @@ pub fn classify(sdu: &[u8]) -> Result<Incoming<'_>, ParseError> {
         }
         SOURCE_OPCODE => routing::source(sdu).map_or(Incoming::Other { opcode }, Incoming::Source),
         HOSTS_OPCODE => routing::hosts(sdu).map_or(Incoming::Other { opcode }, Incoming::Hosts),
-        RECEIVED_OPCODE if routing::asks_to_yield(sdu) => Incoming::YieldAsked,
+        RECEIVED_OPCODE => {
+            routing::asks_to_yield(sdu).map_or(Incoming::Other { opcode }, Incoming::YieldAsked)
+        }
         opcode => Incoming::Other { opcode },
     })
 }
@@ -263,7 +265,7 @@ mod tests {
                 Incoming::Uplink(_) => panic!("the first burst carries no uplink packet"),
                 Incoming::Keys(_) => panic!("the first burst carries no proximity keys"),
                 Incoming::UplinkState(_) => panic!("the first burst carries no session marker"),
-                Incoming::YieldAsked => panic!("the first burst carries no routing message"),
+                Incoming::YieldAsked(_) => panic!("the first burst carries no routing message"),
                 Incoming::Source(source) => {
                     assert_eq!(source.uplink, Some(UplinkState::Stopped));
                     counts[5] += 1;

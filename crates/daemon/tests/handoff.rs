@@ -16,7 +16,7 @@ mod tests {
     use pods_proto::control::ControlCommand;
     use pods_proto::routing::announcements;
     use pods_samples::Placed::{InEar, OutOfEar};
-    use pods_samples::routing::{hosts_of, source_of, yield_request};
+    use pods_samples::routing::{hosts_of, routed_request, source_of, yield_request};
 
     use super::support::audio::{FakeAudio, PERCENT};
     use super::support::bluez::ADAPTER_ADDRESS as OWN;
@@ -83,6 +83,45 @@ mod tests {
         device.pods.send(&source_of(PEER, NO_AUDIO));
         player.set(Playback::Playing);
         heard(&device, &claim(), 2);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_request_from_putting_the_pods_on_does_not_pause_a_player_here() {
+        let (rig, device, _audio) = shared();
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        heard(&device, &claim(), 1);
+        device.pods.send(&claim());
+        device.pods.send(&source_of(OWN, MEDIA));
+        device.pods.send(&routed_request(PEER));
+        player.none_for(REAL_TIME_SLACK);
+        assert_eq!(player.playback(), Playback::Playing);
+        assert_eq!(count(&device, &release()), 1);
+        // The other host playing for real still pauses here.
+        device.pods.send(&yield_request(PEER));
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
+        heard(&device, &release(), 2);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_request_from_putting_the_pods_on_does_not_pause_the_player_they_resume() {
+        let (rig, device, _audio) = shared();
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        heard(&device, &claim(), 1);
+        device.pods.set_ear(InEar, OutOfEar);
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
+        heard(&device, &release(), 2);
+        device.pods.set_ear(InEar, InEar);
+        device.pods.send(&routed_request(PEER));
+        player.wait_asked(Asked::Play, HANG_LIMIT);
+        heard(&device, &claim(), 2);
+        pause(CALL_TIMEOUT.saturating_add(REAL_TIME_SLACK));
+        assert_eq!(player.playback(), Playback::Playing);
         player.leave();
         rig.finish();
     }

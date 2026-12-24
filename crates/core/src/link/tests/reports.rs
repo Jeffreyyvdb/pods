@@ -493,7 +493,7 @@ fn routing_reports_become_signals_only_with_the_own_address_known() {
             Routing::Hosts { own, peers },
             Routing::PeerPlays(true),
             Routing::PeerPlays(false),
-            Routing::YieldAsked,
+            Routing::YieldAsked(pods_proto::routing::Yield::Taken),
             Routing::Owned(true),
         ]
     );

@@ -27,11 +27,21 @@ pub fn hosts_of(hosts: &[[u8; 6]]) -> Vec<u8> {
     packet(OPCODE_HOSTS, &body)
 }
 
-/// `04 00 04 00 11 00`, the asking host's address reversed, a length, then `{"audioRoutingSetOwnershipToFalse": true}`.
+/// As an iPhone sends it when it starts to play: `{"localscore": 13, "reason": "Hijackv2", "audioRoutingScore": 301, "audioRoutingSetOwnershipToFalse": true, "remotescore": 165}`.
 #[must_use]
 pub fn yield_request(host: [u8; 6]) -> Vec<u8> {
     let mut body: Vec<u8> = host.into_iter().rev().collect();
-    body.extend(b"\x23\x00\x01\xe1\x5faudioRoutingSetOwnershipToFalse\x01");
+    body.extend(b"\x62\x00\x01\xe5\x4alocalscore\x30\x0dFreasonHHijackv2QaudioRoutingScore1-\x01\x5faudioRoutingSetOwnershipToFalse\x01Kremotescore\x30\xa5");
+    packet(OPCODE_RECEIVED, &body)
+}
+
+/// As an iPhone sends it when the pods are put on: `{"audioRoutingSetOwnershipToFalse": true, "reason": "RoutedToBluetooth"}`.
+#[must_use]
+pub fn routed_request(host: [u8; 6]) -> Vec<u8> {
+    let mut body: Vec<u8> = host.into_iter().rev().collect();
+    body.extend(
+        b"\x3c\x00\x01\xe2\x5faudioRoutingSetOwnershipToFalse\x01FreasonQRoutedToBluetooth",
+    );
     packet(OPCODE_RECEIVED, &body)
 }
 
@@ -56,5 +66,6 @@ mod tests {
             0x04, 0x00, 0x04, 0x00, 0x11, 0x00, 0xbb, 0x00, 0x00, 0x00, 0x00, 0x02,
         ];
         assert!(yield_request(HOST).starts_with(&request));
+        assert!(routed_request(HOST).starts_with(&request));
     }
 }

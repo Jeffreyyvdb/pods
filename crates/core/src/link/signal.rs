@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use pods_proto::addr::BdAddr;
 use pods_proto::awareness::Awareness;
+use pods_proto::routing::Yield;
 use pods_proto::uplink::UplinkState;
 
 use super::SavedKeys;
@@ -42,7 +43,7 @@ pub enum Routing {
     /// Whether this host owns the audio.
     Owned(bool),
     /// Another host asks this one to give up the audio.
-    YieldAsked,
+    YieldAsked(Yield),
 }
 
 /// This machine as one device sees it, through the adapter that holds that device.

@@ -136,7 +136,7 @@ fn another_default_sink_releases_the_audio() {
 fn a_yield_request_pauses_releases_and_claims_nothing_again() {
     let mut handoff = owning();
     let state = worn_state();
-    let asked = routing(Routing::YieldAsked);
+    let asked = routing(Routing::YieldAsked(Yield::Taken));
     assert_eq!(handoff.step(&state, &asked), [Step::Yield, RELEASE]);
     // A player that refused the pause is still playing, and must not take the audio back.
     assert_eq!(handoff.step(&state, &Fact::Changed), []);
@@ -150,7 +150,7 @@ fn a_yield_request_leaves_players_on_another_sink_alone() {
     let state = worn_state();
     let elsewhere = sink_in(false, SinkState::Running);
     assert_eq!(handoff.step(&state, &elsewhere), []);
-    let asked = routing(Routing::YieldAsked);
+    let asked = routing(Routing::YieldAsked(Yield::Taken));
     assert_eq!(handoff.step(&state, &asked), [Step::Forget, RELEASE]);
 }
 
@@ -247,7 +247,26 @@ fn alone_with_the_pods_no_report_pauses() {
     let state = worn_state();
     assert_eq!(handoff.step(&state, &sink_in(true, SinkState::Running)), []);
     assert_eq!(play(&mut handoff, Playback::Started), []);
-    for taken in [Routing::YieldAsked, Routing::PeerPlays(true)] {
+    for taken in [Routing::YieldAsked(Yield::Taken), Routing::PeerPlays(true)] {
         assert_eq!(handoff.step(&state, &routing(taken)), []);
     }
+}
+
+#[test]
+fn a_request_from_putting_the_pods_on_does_not_stop_playback_here() {
+    let asked = routing(Routing::YieldAsked(Yield::Routed));
+    let state = worn_state();
+    let mut handoff = owning();
+    assert_eq!(handoff.step(&state, &asked), []);
+    assert_eq!(
+        handoff.step(&state, &routing(Routing::PeerPlays(true))),
+        [Step::Yield]
+    );
+    let mut claimed = shared();
+    assert_eq!(play(&mut claimed, Playback::Started), [CLAIM]);
+    assert_eq!(claimed.step(&state, &asked), []);
+    let mut idle = shared();
+    // A pause here would reach the players that a bud put back resumes at the same moment.
+    assert_eq!(idle.step(&state, &asked), [RELEASE]);
+    assert_eq!(play(&mut idle, Playback::Started), [CLAIM]);
 }

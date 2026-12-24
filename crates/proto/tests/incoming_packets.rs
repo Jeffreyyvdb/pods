@@ -119,7 +119,9 @@ proptest! {
             }
             0x0055 => Ok(session_marker_says(&body).map_or(Incoming::Other { opcode }, Incoming::UplinkState)),
             0x002e => Ok(routing::hosts(&sdu).map_or(Incoming::Other { opcode }, Incoming::Hosts)),
-            0x0011 if routing::asks_to_yield(&sdu) => Ok(Incoming::YieldAsked),
+            0x0011 if routing::asks_to_yield(&sdu).is_some() => Ok(Incoming::YieldAsked(
+                routing::asks_to_yield(&sdu).unwrap(),
+            )),
             _ => Ok(Incoming::Other { opcode }),
         };
         prop_assert_eq!(classify(&sdu), expected);
