@@ -279,7 +279,7 @@ fn a_closed_queue_neither_ends_nor_spins_the_driver() {
             requests,
             refuse,
             unread_outlets(),
-            None,
+            Vec::new(),
         ));
         drop(link);
         let before = thread_cpu();
@@ -327,7 +327,7 @@ fn the_monitor_wanted_at_start_reaches_the_watcher_behind_a_full_request_queue()
             requests,
             refuse,
             outlets,
-            Some(keys),
+            vec![keys],
         ));
         // The driver routes the policy's start before its first wait.
         yield_now().await;

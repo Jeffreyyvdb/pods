@@ -33,7 +33,7 @@ fn file(identity: &str, payload: &str) -> String {
 
 #[test]
 fn the_text_is_one_line_of_hex_within_its_buffer() {
-    let text = render(&sample());
+    let text = render(&[sample()]);
     assert_eq!(*text, file(IDENTITY_HEX, PAYLOAD_HEX));
     assert_eq!(text.len(), FILE_LEN);
     assert_eq!(text.capacity(), TEXT_CAPACITY);
@@ -41,9 +41,9 @@ fn the_text_is_one_line_of_hex_within_its_buffer() {
 
 #[test]
 fn the_text_reads_back_and_either_case_is_taken() {
-    assert_eq!(parse(render(&sample()).as_bytes()), Ok(sample()));
+    assert_eq!(parse(render(&[sample()]).as_bytes()), Ok(vec![sample()]));
     let upper = file(&IDENTITY_HEX.to_uppercase(), &PAYLOAD_HEX.to_uppercase());
-    assert_eq!(parse(upper.as_bytes()), Ok(sample()));
+    assert_eq!(parse(upper.as_bytes()), Ok(vec![sample()]));
 }
 
 #[test]
@@ -89,8 +89,43 @@ fn an_unreadable_device_keeps_the_keys() {
         let text = format!(
             "{{\"identity\":\"{IDENTITY_HEX}\",\"payload\":\"{PAYLOAD_HEX}\",\"device\":{device}}}\n"
         );
-        assert_eq!(parse(text.as_bytes()), Ok(sample()), "{text}");
+        assert_eq!(parse(text.as_bytes()), Ok(vec![sample()]), "{text}");
     }
+}
+
+fn pair(last: u8) -> SavedKeys {
+    SavedKeys {
+        keys: ProximityKeys {
+            identity: Key::from_bytes([last; KEY_LEN]),
+            payload: Key::from_bytes(PAYLOAD_KEY),
+        },
+        device: Some(BdAddr::from([0x02, 0, 0, 0, 0, last])),
+    }
+}
+
+#[test]
+fn several_pairs_read_back_in_order_without_growing_the_buffer() {
+    let pairs: Vec<SavedKeys> = (1..=16).map(pair).collect();
+    let text = render(&pairs);
+    assert_eq!(text.capacity(), TEXT_CAPACITY * pairs.len());
+    assert_eq!(parse(text.as_bytes()), Ok(pairs));
+}
+
+#[test]
+fn an_unreadable_other_pair_is_left_out() {
+    let text = render(&[pair(1), pair(2), pair(3)]).replace(&"02".repeat(KEY_LEN), "zz");
+    assert_eq!(parse(text.as_bytes()), Ok(vec![pair(1), pair(3)]));
+}
+
+#[test]
+fn newer_keys_replace_the_same_devices_and_go_first() {
+    let mut pairs = vec![pair(1), sample(), pair(2)];
+    let renewed = SavedKeys {
+        device: pair(2).device,
+        ..pair(9)
+    };
+    renewed.clone().keep_first(&mut pairs);
+    assert_eq!(pairs, [renewed, pair(1)]);
 }
 
 proptest! {
@@ -108,8 +143,8 @@ proptest! {
             },
             device: Some(BdAddr::from(device)),
         };
-        let text = render(&keys);
+        let text = render(std::slice::from_ref(&keys));
         prop_assert_eq!(text.capacity(), TEXT_CAPACITY);
-        prop_assert_eq!(parse(text.as_bytes()), Ok(keys));
+        prop_assert_eq!(parse(text.as_bytes()), Ok(vec![keys]));
     }
 }

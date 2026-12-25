@@ -50,6 +50,7 @@ pub(super) enum Input {
     FirstCallFailed(DeviceAction),
     Tick,
     Resumed,
+    SwitchTo(usize),
     /// Moves the clock on, ticking at every deadline on the way.
     Wait(Duration),
     /// Scripts the answer to the next open.
@@ -96,6 +97,7 @@ enum Queued {
     SendFailed,
     Tick,
     Resumed,
+    SwitchTo(usize),
     Shutdown,
 }
 
@@ -176,6 +178,7 @@ impl Sim {
             }
             Input::Tick => Queued::Tick,
             Input::Resumed => Queued::Resumed,
+            Input::SwitchTo(device) => Queued::SwitchTo(device),
             Input::Shutdown => Queued::Shutdown,
             Input::Wait(span) => return self.run_until(self.now.saturating_add(span)),
             Input::NextOpen(answer) => return self.answers.push_back(answer),
@@ -349,6 +352,7 @@ impl Sim {
             Queued::SendFailed => Event::SendFailed,
             Queued::Tick => Event::Tick,
             Queued::Resumed => Event::Resumed,
+            Queued::SwitchTo(device) => Event::SwitchTo(addr(device)),
             Queued::Shutdown => Event::Shutdown,
         };
         let actions = self.machine.step(&mut self.state, event, self.now);

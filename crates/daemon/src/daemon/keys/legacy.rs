@@ -3,6 +3,7 @@
 use std::fmt;
 use std::iter::Peekable;
 use std::path::Path;
+use std::slice;
 
 use pods_core::link::SavedKeys;
 use pods_proto::keys::{KEY_LEN, Key, ProximityKeys};
@@ -43,7 +44,7 @@ pub(super) fn import(path: &Path, legacy: &LegacyConf<'_>) -> Option<SavedKeys> 
             return None;
         }
     };
-    if let Err(error) = owner_file::write_new(path, render(&keys).as_bytes()) {
+    if let Err(error) = owner_file::write_new(path, render(slice::from_ref(&keys)).as_bytes()) {
         log(&format!("keys: cannot write {}: {error}", path.display()));
         return None;
     }

@@ -81,6 +81,8 @@ pub enum Event<'a> {
         command: Command,
     },
     CallFailed(Call),
+    /// The user put this pair on and wears no other, so it takes over the session.
+    SwitchTo(BdAddr),
     /// A `Send` could not be written; the driver hands this in before any other event.
     SendFailed,
     /// The clock reached `deadline()`, or any time a driver wakes.
@@ -277,6 +279,7 @@ impl Machine {
                 },
             ) => self.forget_device(state, ticket),
             (_, E::Resumed) => self.resumed(state, now),
+            (_, E::SwitchTo(device)) => self.switch_to(state, device),
             (
                 P::Idle
                 | P::Opening { .. }

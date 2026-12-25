@@ -587,3 +587,44 @@ fn a_connect_for_audio_goes_only_to_a_linked_device_with_no_disconnect_pending()
     assert_eq!(sim.state.counters.connect_calls, 2);
     sim.check_all_tickets_resolved_once();
 }
+
+#[test]
+fn a_switch_lets_the_linked_pods_go_then_connects_the_other_pair() {
+    let mut sim = up_named();
+    sim.feed(Input::Down(1));
+    sim.feed(Input::SwitchTo(1));
+    assert_eq!(sim.last(), ["Call(0, Disconnect)"]);
+    sim.feed(Input::SwitchTo(1));
+    assert_eq!(sim.last(), NO_ACTIONS, "asked once");
+    sim.feed(Input::Down(0));
+    assert_eq!(
+        sim.machine.phase(),
+        Phase::Idle,
+        "no grace for the old pair"
+    );
+    sim.feed(Input::SwitchTo(1));
+    assert_eq!(sim.last(), ["Call(1, Connect)"]);
+    sim.feed(Input::Up(1));
+    assert_eq!(sim.machine.active_device(), Some(addr(1)));
+    sim.feed(Input::SwitchTo(1));
+    assert_eq!(sim.last(), NO_ACTIONS, "already there");
+}
+
+#[test]
+fn a_switch_cuts_the_grace_of_pods_that_left_by_themselves() {
+    let mut sim = up_named();
+    sim.feed(Input::Down(1));
+    sim.feed(Input::Down(0));
+    assert!(matches!(sim.machine.phase(), Phase::Grace { .. }));
+    sim.feed(Input::SwitchTo(1));
+    assert_eq!(sim.machine.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_failed_disconnect_leaves_the_switch_to_be_asked_again() {
+    let mut sim = up_named();
+    sim.feed(Input::SwitchTo(1));
+    sim.feed(Input::CallFailed(DeviceAction::Disconnect));
+    sim.feed(Input::SwitchTo(1));
+    assert_eq!(sim.last(), ["Call(0, Disconnect)"]);
+}

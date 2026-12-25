@@ -85,7 +85,7 @@ struct Startup {
     settings: PathBuf,
     loaded: Prefs,
     keys_file: PathBuf,
-    stored: Option<SavedKeys>,
+    stored: Vec<SavedKeys>,
     case_file: PathBuf,
     case: Option<CaseMemory>,
 }
@@ -572,7 +572,7 @@ mod tests {
                 requests,
                 refuse,
                 outlets,
-                None,
+                Vec::new(),
             ));
             // The real driver returns after a `Shutdown`, here one the stop path never sent.
             let (done, _stopped) = oneshot::channel();

@@ -60,7 +60,14 @@ fn keyed_driver(
         case,
         ..unread_outlets()
     };
-    let driver = Driver::new(hub.clone(), link, requests, refusing(), outlets, keys);
+    let driver = Driver::new(
+        hub.clone(),
+        link,
+        requests,
+        refusing(),
+        outlets,
+        Vec::from_iter(keys),
+    );
     (driver, hub, memory)
 }
 

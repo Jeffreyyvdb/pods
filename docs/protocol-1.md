@@ -325,7 +325,8 @@ A reply carries the request's `id` and `ok`.
   `down` while it cannot reach it. Its
   `advert_intake` is `listening` once BlueZ accepted the daemon's advert
   monitor, which reads the AirPods' battery, case, lid and ear state from their
-  adverts while no link is up; `unavailable` while the monitor is wanted,
+  adverts while no link is up, or listens for another known pair while the
+  linked one is not worn; `unavailable` while the monitor is wanted,
   because the AirPods' keys are kept and no link is up, and BlueZ has not
   accepted it because no adapter offered advert monitors or BlueZ refused each
   try; and `paused` otherwise, while the link is up, the AirPods' keys are not

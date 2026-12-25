@@ -80,7 +80,7 @@ fn listening_driver() -> (Driver, mpsc::Receiver<Request>) {
         requests,
         refusing(),
         unread_outlets(),
-        Some(keys),
+        vec![keys],
     );
     driver.observe(Fact::Monitor(MonitorFact::Registered));
     (driver, made)

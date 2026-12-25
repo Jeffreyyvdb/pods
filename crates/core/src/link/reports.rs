@@ -10,6 +10,7 @@ use pods_proto::packets::REQUEST_PROXIMITY_KEYS;
 use std::time::Duration;
 
 use super::commands::Setting;
+use super::ladder::KNOWN_MAX;
 use super::{Action, Machine, Phase, Routing, Signal};
 use crate::state::State;
 
@@ -19,6 +20,15 @@ pub struct SavedKeys {
     pub keys: ProximityKeys,
     /// Absent in key files written before the device was recorded.
     pub device: Option<BdAddr>,
+}
+
+impl SavedKeys {
+    /// Puts these before every other pair's, in place of the same device's older keys and of keys that name no device.
+    pub fn keep_first(self, pairs: &mut Vec<Self>) {
+        pairs.retain(|kept| kept.device.is_some() && kept.device != self.device);
+        pairs.insert(0, self);
+        pairs.truncate(KNOWN_MAX);
+    }
 }
 
 impl Machine {

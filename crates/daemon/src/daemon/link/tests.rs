@@ -216,7 +216,7 @@ impl Running {
                     requests,
                     connector,
                     unread_outlets(),
-                    None,
+                    Vec::new(),
                 ));
                 // An error is a dropped `Running`, which stops the driver all the same.
                 asked.await.ok();

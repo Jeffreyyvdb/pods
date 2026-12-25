@@ -17,6 +17,10 @@ mod case;
 mod pairs;
 
 #[cfg(test)]
+#[path = "adverts/switch.rs"]
+mod switch;
+
+#[cfg(test)]
 #[path = "adverts/wear.rs"]
 mod wear;
 

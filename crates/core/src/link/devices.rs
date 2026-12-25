@@ -70,6 +70,32 @@ impl Machine {
         Some((device, self.device_call(state, DeviceAction::Connect)))
     }
 
+    /// One step towards `device`: the active device let go, or `device` connected once idle; a link under way is left to end first.
+    pub(super) fn switch_to(&mut self, state: &mut State, device: BdAddr) -> Vec<Action> {
+        if self.is_active(device) {
+            return Vec::new();
+        }
+        match (self.phase, self.active) {
+            (Phase::Up { .. } | Phase::Backoff { .. } | Phase::Parked { .. }, Some(active))
+                if self.held && self.user_disconnects == 0 =>
+            {
+                // Counted as the user's, since it ends the session the same way: no grace and no dial back.
+                self.user_disconnects = 1;
+                let call = self.device_call(state, DeviceAction::Disconnect);
+                vec![Action::Call {
+                    device: active,
+                    call,
+                }]
+            }
+            (Phase::Grace { .. }, _) => self.idle(state),
+            (Phase::Idle, _) if self.known.contains(&device) => {
+                let call = self.device_call(state, DeviceAction::Connect);
+                vec![Action::Call { device, call }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Connects the linked device again so BlueZ sets up the audio it lacks; only with the link up and no user disconnect pending.
     #[must_use]
     pub fn connect_for_audio(&self, state: &mut State) -> Option<(BdAddr, Call)> {

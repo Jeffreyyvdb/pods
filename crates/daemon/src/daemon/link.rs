@@ -67,6 +67,8 @@ pub(super) const STOP_WAIT_MS: u64 = MIC_EXIT_MS + 500;
 const CONNECT_THREAD: &str = "link-connect";
 
 const EXIT_BEFORE_RESTORE_LINE: &str = "mic: exit before restore";
+/// Read by the daemon tests, once per ask.
+const SWITCH_LINE: &str = "link: switching to the pair just put on";
 const DECODER_RESET_LINE: &str = "mic: decoder reset";
 const RECORDER_LINKED_LINE: &str = "mic: recorder linked";
 
@@ -168,7 +170,7 @@ pub(super) async fn drive(
     requests: mpsc::Sender<Request>,
     connector: Connector,
     outlets: Outlets,
-    keys: Option<SavedKeys>,
+    keys: Vec<SavedKeys>,
 ) {
     let mut driver = Driver::new(hub, feedback, requests, connector, outlets, keys);
     for effect in driver.policy.start() {
@@ -251,7 +253,7 @@ impl Driver {
         requests: mpsc::Sender<Request>,
         connector: Connector,
         outlets: Outlets,
-        keys: Option<SavedKeys>,
+        keys: Vec<SavedKeys>,
     ) -> Self {
         Self {
             hub,
@@ -392,6 +394,11 @@ impl Driver {
     /// The clock's step, then the node's silence check and each stream's count for its stall check.
     fn tick(&mut self) {
         self.step(Event::Tick);
+        let switch = self.policy.switch_due(self.started.elapsed());
+        if let Some(device) = switch.filter(|_| self.exit.is_none()) {
+            log(SWITCH_LINE);
+            self.step(Event::SwitchTo(device));
+        }
         if self.policy.mic_recording()
             && !self.hub.state().ear.any_in_ear()
             && self.outlets.tap.output_silent()

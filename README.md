@@ -384,6 +384,15 @@ identity, not only the AirPods. No Apple account is involved.
 - The first time the other device joins, the link here can drop for about ten
   seconds.
 
+### Switch between two pairs of AirPods
+
+Put on another pair while the connected one is off, and Pods lets the old pair
+go and connects the new one. A pair you still wear always keeps the connection.
+Each pair must have connected once while Pods was running, and this needs the
+same [BlueZ setting](#bluez-experimental-features) as auto connect. Your music
+stays paused until you press play. The sound follows to the new pair if you
+picked it as the output before.
+
 ### Stem track controls (`mpris-proxy`)
 
 Single-press play and pause work through BlueZ's media key input, while double-

@@ -42,7 +42,7 @@ fn driver(dictation: Connector) -> (Driver, mpsc::Receiver<Input>) {
         dictation: dictation::Outlet::new(dictation),
         ..unread_outlets()
     };
-    let driver = Driver::new(hub, link, requests, refusing(), outlets, None);
+    let driver = Driver::new(hub, link, requests, refusing(), outlets, Vec::new());
     (driver, inputs)
 }
 

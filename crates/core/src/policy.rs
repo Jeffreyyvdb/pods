@@ -103,11 +103,11 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// `keys` is the pair `keys.json` held at start.
+    /// `pairs` is what `keys.json` held at start, the last linked pair first.
     #[must_use]
-    pub fn new(keys: Option<SavedKeys>) -> Self {
+    pub fn new(pairs: impl IntoIterator<Item = SavedKeys>) -> Self {
         Self {
-            adverts: Adverts::new(keys),
+            adverts: Adverts::new(pairs),
             ..Self::default()
         }
     }
@@ -153,6 +153,13 @@ impl Policy {
     #[must_use]
     pub fn worn_drop_due(&mut self, state: &State, now: Duration) -> Option<BdAddr> {
         self.adverts.due(state, now)
+    }
+
+    /// The pair the user put on while wearing no linked one, when it is time to ask for it; a recording puts it off.
+    #[must_use]
+    pub fn switch_due(&mut self, now: Duration) -> Option<BdAddr> {
+        let busy = self.mic.recording() || self.dictation.active();
+        self.adverts.switch_due(busy, now)
     }
 
     pub fn manual_disconnect(&mut self) {
@@ -210,6 +217,9 @@ impl Policy {
 
     /// Folds monitor state and model confirmations into `state` before `step` sees them.
     pub fn apply(&self, state: &mut State, fact: &Fact) {
+        if matches!(fact, Fact::Changed) && state.connected && !self.adverts.listens_beside(state) {
+            state.advert_intake = AdvertIntake::Paused;
+        }
         match fact {
             Fact::Link(Signal::Up { .. }) => state.advert_intake = AdvertIntake::Paused,
             Fact::Monitor(monitor) if self.adverts.wanted() => {
@@ -255,11 +265,26 @@ impl Policy {
         let mic = self.step_mic(state, &fact, now);
         let ducking = self.ducking.step_at(state, &fact, now);
         let handoff = self.handoff.step(state, &fact);
-        let monitor = if let Fact::Link(signal) = &fact {
-            self.adverts.follow(signal)
-        } else {
-            None
+        // A pair that makes room for another was not lost.
+        let made_room = self.adverts.making_room();
+        let monitor = match &fact {
+            Fact::Link(signal) => self.adverts.follow(signal, now),
+            Fact::Changed => self.adverts.holder_changed(state),
+            Fact::Sleep(_)
+            | Fact::Tick
+            | Fact::Audio(_)
+            | Fact::Paused(..)
+            | Fact::PauseCut(_)
+            | Fact::Playback(_)
+            | Fact::Advert(_)
+            | Fact::Monitor(_)
+            | Fact::Mic(_)
+            | Fact::Dictation(_)
+            | Fact::Exit => None,
         };
+        if let Fact::Monitor(monitor) = fact {
+            self.adverts.listening(monitor, now);
+        }
         if matches!(
             fact,
             Fact::Monitor(MonitorFact::Interrupted | MonitorFact::Unavailable)
@@ -269,7 +294,8 @@ impl Policy {
         let mut effects = match fact {
             Fact::Link(Signal::Keys(keys)) => vec![Effect::StoreKeys(keys)],
             Fact::Link(signal) => {
-                let mut effects = notify(notices::disconnected(&signal, self.suspend));
+                let notice = notices::disconnected(&signal, self.suspend);
+                let mut effects = notify(notice.filter(|_| !made_room));
                 effects.extend(audio::follow(&signal).map(Effect::Audio));
                 self.ear.link(&signal, state);
                 effects
@@ -303,6 +329,7 @@ impl Policy {
             ),
             Fact::Exit => {
                 self.adverts.cancel_recovery();
+                self.adverts.cancel_switch();
                 Vec::new()
             }
             Fact::Monitor(_) | Fact::Playback(_) | Fact::Mic(_) | Fact::Dictation(_) => Vec::new(),

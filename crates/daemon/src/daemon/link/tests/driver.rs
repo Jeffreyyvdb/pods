@@ -418,7 +418,7 @@ fn stop_with_the_link_up_leaves_no_thread() {
             requests,
             connector,
             unread_outlets(),
-            None,
+            Vec::new(),
         ));
         link.send(Input::Device(DeviceEvent::Up(device())))
             .await

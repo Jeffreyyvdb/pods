@@ -1,5 +1,7 @@
 //! The pods' adverts while no link is up: when the advert monitor is wanted, and what an advert from our own pods sets.
 
+mod beside;
+
 use std::time::Duration;
 
 use pods_proto::addr::BdAddr;
@@ -12,6 +14,7 @@ use super::Effect;
 use crate::case_memory;
 use crate::link::{Host, Hosts, SavedKeys, Signal};
 use crate::state::{AdvertIntake, LidState, State};
+use beside::Beside;
 
 const CONNECT_COOLDOWN_MS: u64 = 30_000;
 const MANUAL_HOLD_CLEAR_MS: u64 = 10_000;
@@ -58,10 +61,12 @@ struct WornDrop {
     suspended: bool,
 }
 
-/// The monitor is wanted while keys are held and the link is not up.
+/// The monitor is wanted while keys are held and the link is not up, and beside a linked pair that is off while another pair's keys are held.
 #[derive(Debug, Default)]
 pub(super) struct Adverts {
-    keys: Option<SavedKeys>,
+    /// The last linked pair first, one per device; the status shows only the first one's adverts.
+    pairs: Vec<SavedKeys>,
+    beside: Beside,
     /// From `Signal::Up` to `Signal::Down`, so a channel retry with the device still connected reads adverts.
     link_up: bool,
     was_worn: Option<bool>,
@@ -82,16 +87,16 @@ pub(super) struct Adverts {
 }
 
 impl Adverts {
-    pub(super) fn new(keys: Option<SavedKeys>) -> Self {
+    pub(super) fn new(pairs: impl IntoIterator<Item = SavedKeys>) -> Self {
         Self {
-            keys,
+            pairs: pairs.into_iter().collect(),
             ..Self::default()
         }
     }
 
     /// The device the saved keys were bound to, when they record one.
     pub(super) fn device(&self) -> Option<BdAddr> {
-        self.keys.as_ref().and_then(|saved| saved.device)
+        self.pairs.first().and_then(|saved| saved.device)
     }
 
     pub(super) fn note_host(&mut self, device: BdAddr, host: Host) {
@@ -102,8 +107,69 @@ impl Adverts {
         self.case_reading.take()
     }
 
-    pub(super) const fn wanted(&self) -> bool {
-        self.keys.is_some() && !self.link_up
+    pub(super) fn wanted(&self) -> bool {
+        if self.link_up {
+            self.beside.holder_off() && self.others().next().is_some()
+        } else {
+            !self.pairs.is_empty()
+        }
+    }
+
+    /// Whether the monitor stays wanted beside the linked pods as `state` has them.
+    pub(super) fn listens_beside(&self, state: &State) -> bool {
+        beside::off(state) && self.others().next().is_some()
+    }
+
+    /// The pairs without the session: all but its device, or all but the last linked one from idle.
+    fn others(&self) -> impl Iterator<Item = (BdAddr, &SavedKeys)> {
+        let own = self.beside.holder().or_else(|| self.device());
+        self.pairs
+            .iter()
+            .filter_map(|saved| Some((saved.device?, saved)))
+            .filter(move |(device, _)| Some(*device) != own)
+    }
+
+    /// An advert of a pair without the session changes no reading; `true` when it was one.
+    fn read_other(&mut self, sighting: &Sighting, now: Duration) -> bool {
+        let other = self
+            .others()
+            .find(|(_, saved)| proximity::resolves(sighting.address, &saved.keys.identity));
+        let Some((device, _)) = other else {
+            return false;
+        };
+        if let Ok(advert) = proximity::parse(&sighting.data) {
+            let shares = self.hosts.of(device).is_some_and(|host| host.shares);
+            let open = shares || advert.connection == ConnectionState::Disconnected;
+            let worn = advert.ear.any_in_ear();
+            self.skipped = self.beside.sighted(device, worn, open, now);
+        }
+        true
+    }
+
+    /// The linked pods' ears changed, which can start or end listening beside them.
+    pub(super) fn holder_changed(&mut self, state: &State) -> Option<Effect> {
+        let was = self.wanted();
+        self.beside.holder_changed(state);
+        self.monitor_effect(was)
+    }
+
+    pub(super) fn listening(&mut self, monitor: MonitorFact, now: Duration) {
+        let listening = monitor == MonitorFact::Registered && self.wanted();
+        self.beside.listening(listening, now);
+    }
+
+    /// The pair to switch to now, if one was put on.
+    pub(super) fn switch_due(&mut self, busy: bool, now: Duration) -> Option<BdAddr> {
+        self.beside.due(busy, now)
+    }
+
+    pub(super) fn cancel_switch(&mut self) {
+        self.beside.cancel();
+    }
+
+    /// Whether the linked pods were asked to make room for another pair.
+    pub(super) const fn making_room(&self) -> bool {
+        self.beside.leaving()
     }
 
     pub(super) fn read(
@@ -113,7 +179,10 @@ impl Adverts {
         active_device: Option<BdAddr>,
         now: Duration,
     ) -> Option<BdAddr> {
-        let saved = self.keys.as_ref().filter(|_| !self.link_up)?;
+        if self.read_other(sighting, now) {
+            return None;
+        }
+        let saved = self.pairs.first().filter(|_| !self.link_up)?;
         // Legacy keys without an address can supply readings only while no device holds the link.
         if active_device.is_some_and(|device| saved.device != Some(device)) {
             return None;
@@ -209,8 +278,15 @@ impl Adverts {
         }
     }
 
-    /// Next worn-drop retry deadline once a post-drop advert confirmed worn and disconnected.
+    /// The next worn-drop retry, once a post-drop advert confirmed worn and disconnected, or the next switch.
     pub(super) fn deadline(&self) -> Option<Duration> {
+        self.recovery_deadline()
+            .into_iter()
+            .chain(self.beside.deadline())
+            .min()
+    }
+
+    fn recovery_deadline(&self) -> Option<Duration> {
         if self.link_up || self.manual_hold {
             return None;
         }
@@ -232,7 +308,7 @@ impl Adverts {
             }
             return None;
         }
-        let device = self.keys.as_ref()?.device?;
+        let device = self.device()?;
         let drop = self.worn_drop.filter(|drop| drop.confirmed)?;
         if drop.device != device {
             return None;
@@ -253,6 +329,7 @@ impl Adverts {
     }
 
     pub(super) fn manual_disconnect(&mut self) {
+        self.beside.cancel();
         self.worn_drop = None;
         self.hold_for_disconnect();
     }
@@ -353,10 +430,19 @@ impl Adverts {
     }
 
     /// `Effect::Monitor` exactly when the signal changes whether the monitor is wanted.
-    pub(super) fn follow(&mut self, signal: &Signal) -> Option<Effect> {
+    pub(super) fn follow(&mut self, signal: &Signal, now: Duration) -> Option<Effect> {
         let was = self.wanted();
+        self.beside.follow(signal, now);
         match signal {
-            Signal::Up { .. } => {
+            Signal::Up { device } => {
+                let linked = self
+                    .pairs
+                    .iter()
+                    .position(|saved| saved.device == Some(*device));
+                if let Some(at) = linked {
+                    let saved = self.pairs.remove(at);
+                    self.pairs.insert(0, saved);
+                }
                 self.link_up = true;
                 self.manual_hold = false;
                 self.worn_drop = None;
@@ -367,14 +453,23 @@ impl Adverts {
             Signal::Lost { .. } | Signal::Uplink(_) | Signal::Awareness(_) | Signal::Routing(_) => {
             }
             Signal::Keys(keys) => {
-                if self.keys.as_ref() != Some(keys) {
+                if self.pairs.first() != Some(keys) {
                     self.interrupt_wear_observation();
                 }
-                self.keys = Some(keys.clone());
+                keys.clone().keep_first(&mut self.pairs);
             }
         }
-        let now = self.wanted();
-        (now != was).then_some(Effect::Monitor(now))
+        self.monitor_effect(was)
+    }
+
+    fn monitor_effect(&mut self, was: bool) -> Option<Effect> {
+        let wanted = self.wanted();
+        if wanted == was {
+            return None;
+        }
+        // The next registration starts listening afresh.
+        self.beside.listening(false, Duration::ZERO);
+        Some(Effect::Monitor(wanted))
     }
 }
 
