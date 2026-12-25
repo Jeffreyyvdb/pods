@@ -158,9 +158,12 @@ impl Adverts {
         self.beside.listening(listening, now);
     }
 
-    /// The pair to switch to now, if one was put on.
+    /// The pair to switch to now, if one was put on; switching ends any recovery of the old pair.
     pub(super) fn switch_due(&mut self, busy: bool, now: Duration) -> Option<BdAddr> {
-        self.beside.due(busy, now)
+        let device = self.beside.due(busy, now)?;
+        self.cancel_recovery();
+        self.worn_drop_attempts = 0;
+        Some(device)
     }
 
     pub(super) fn cancel_switch(&mut self) {
@@ -287,7 +290,7 @@ impl Adverts {
     }
 
     fn recovery_deadline(&self) -> Option<Duration> {
-        if self.link_up || self.manual_hold {
+        if self.link_up || self.manual_hold || self.beside.switching() {
             return None;
         }
         let drop = self
@@ -299,7 +302,11 @@ impl Adverts {
 
     /// Clock-driven worn-drop retry when bytes stayed unchanged after a confirmed worn, disconnected advert.
     pub(super) fn due(&mut self, state: &State, now: Duration) -> Option<BdAddr> {
-        if self.link_up || self.manual_hold || self.worn_drop.is_some_and(|drop| drop.suspended) {
+        if self.link_up
+            || self.manual_hold
+            || self.beside.switching()
+            || self.worn_drop.is_some_and(|drop| drop.suspended)
+        {
             return None;
         }
         if state.connected || state.advert_intake != AdvertIntake::Listening {
@@ -317,6 +324,9 @@ impl Adverts {
     }
 
     pub(super) fn worn_drop(&mut self, device: BdAddr, now: Duration) {
+        if self.beside.switching() {
+            return;
+        }
         let confirmed = self.pending_worn_confirm == Some(device);
         self.manual_hold = false;
         self.interrupt_wear_observation();

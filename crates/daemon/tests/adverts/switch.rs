@@ -6,8 +6,9 @@ use pods_fake::Profile;
 use pods_samples::Placed::{InEar, OutOfEar};
 use pods_samples::advert::{Advert, HEADER_LEN, advert_of};
 use pods_samples::{IDENTITY_KEY, PAYLOAD_KEY};
+use zbus::OwnedVariant;
 
-use super::support::advert::{HEADER, PAYLOAD, RANDOM, keys};
+use super::support::advert::{HEADER, PAYLOAD, RANDOM, keys, ours};
 use super::support::bluez::DeviceMethod;
 use super::support::rig::{Device, Rig, named};
 use super::support::{pause, wait_for};
@@ -107,5 +108,50 @@ fn a_pair_put_on_while_the_linked_one_is_worn_changes_nothing() {
     pause(QUIET);
     assert_eq!(asked(&rig, &DeviceMethod::Disconnect, &first), 0);
     assert_eq!(asked(&rig, &DeviceMethod::Connect, &second), 0);
+    rig.finish();
+}
+
+#[test]
+fn a_pair_put_on_while_the_previous_one_is_in_grace_takes_over() {
+    let (rig, first, second) = two_known();
+    // Only one bud reported out before the case closed, so `any_in_ear()` is still true on drop.
+    first.pods.set_ear(InEar, OutOfEar);
+    rig.wait_status("one bud in ear", |status| {
+        (status["left"]["in_ear"] == true) ^ (status["right"]["in_ear"] == true)
+    });
+    let calls_before = asked(&rig, &DeviceMethod::Connect, &first);
+    rig.bluez().emit_disconnected(
+        &first.path,
+        "org.bluez.Reason.Remote",
+        "Connection terminated by remote host",
+    );
+    rig.bluez()
+        .set(&first.path, "Connected", OwnedVariant::from(false));
+    wait_intake(&rig, "listening");
+
+    // A stale worn advert from the dropped pair arrives during grace, then the second pair is put on.
+    let mut first_header: [u8; HEADER_LEN] = HEADER;
+    first_header[STATUS_AT] = WORN;
+    first_header[CONNECTION_AT] = 0x00;
+    let stale = ours(first_header, PAYLOAD);
+    let _stale_adv = rig.bluez().advertise(&stale.address, &stale.data);
+
+    let out = second_advert(OUT);
+    let advertiser = rig.bluez().advertise(&out.address, &out.data);
+    pause(QUIET);
+    advertiser.update(&second_advert(WORN).data);
+
+    wait_for("the second pair connected during grace", || {
+        (asked(&rig, &DeviceMethod::Connect, &second) == 1).then_some(())
+    });
+    rig.wait_status("the second pair linked", |status| {
+        status["connected"] == true && named(status)
+    });
+    assert_eq!(rig.dials().last().unwrap().device, second.address);
+    assert_eq!(
+        asked(&rig, &DeviceMethod::Connect, &first),
+        calls_before,
+        "the dropped pair was not dialed again"
+    );
     rig.finish();
 }

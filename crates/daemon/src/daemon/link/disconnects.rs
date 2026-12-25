@@ -110,12 +110,11 @@ impl Driver {
                 }
                 None => {
                     self.unrequested_hold = Some((device, now));
-                    // A late drop reason resumes a suspended recovery, so the hold keeps it.
-                    if suspended {
-                        self.policy.hold_for_disconnect();
-                    } else {
-                        self.policy.manual_disconnect();
+                    // A late drop reason resumes a suspended recovery, so the hold keeps it; an in-flight switch stays intact.
+                    if !suspended {
+                        self.policy.cancel_recovery();
                     }
+                    self.policy.hold_for_disconnect();
                 }
             }
         }

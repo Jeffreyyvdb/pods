@@ -257,3 +257,60 @@ fn a_disconnect_command_ends_the_switch() {
     assert!(!desk.due(1));
     assert_eq!(desk.policy.deadline(), None);
 }
+
+#[test]
+fn a_pair_put_on_during_grace_takes_over_and_cancels_worn_drop_recovery() {
+    // First pair is linked with one bud still reported in ear when it drops into grace (e.g. put straight in case).
+    let mut desk = Desk::linked(EarReport::from_in_ear(true, false));
+    desk.see(OUT, FREE, 1);
+    desk.state.connected = false;
+    drop(desk.fact(Fact::Link(Signal::Down), 2));
+    desk.policy.worn_drop(device(), ms(2));
+    drop(desk.fact(Fact::Monitor(MonitorFact::Registered), 3));
+
+    // A stale worn advert from the dropped pair confirms worn-drop recovery.
+    let stale_header: [u8; HEADER_LEN] = [
+        0x07, 0x19, 0x01, 0x27, 0x20, WORN, 0x88, 0x0f, 0x00, 0x00, FREE,
+    ];
+    let stale_keys = Keys {
+        identity: pods_samples::IDENTITY_KEY,
+        payload: PAYLOAD_KEY,
+    };
+    let stale = advert_of(stale_header, [0; SEALED_LEN], &stale_keys, RANDOM);
+    let stale_sighting = Sighting {
+        address: stale.address.parse().unwrap(),
+        data: stale.data,
+    };
+    assert_eq!(
+        desk.policy
+            .advert(&mut desk.state, &stale_sighting, Some(device()), ms(4)),
+        None
+    );
+
+    // Putting the other pair on during grace must take over immediately, suppress the disconnect notice, and cancel recovery.
+    desk.see(WORN, FREE, 5);
+    assert_eq!(desk.policy.deadline(), Some(ms(5)));
+    assert!(desk.due(5));
+    let notices = desk.lost(5);
+    assert!(
+        !notices.contains(&Effect::Notify(Notice::Disconnected)),
+        "making room during grace is no loss: {notices:?}"
+    );
+    assert!(desk.due(5), "idle now, ready to connect the new pair");
+    let drop_due = 2 + WORN_DROP_BACKOFF_MS[0];
+    assert_eq!(desk.policy.worn_drop_due(&desk.state, ms(drop_due)), None);
+}
+
+#[test]
+fn a_worn_sighting_while_linked_pair_is_worn_does_not_block_switching_after_it_drops() {
+    let mut desk = Desk::linked(EarReport::from_in_ear(true, true));
+    desk.see(OUT, FREE, 1);
+    desk.see(WORN, FREE, 2);
+    assert!(!desk.due(2));
+
+    // Once the linked pair drops, the other pair is still recognized as put on.
+    desk.state.connected = false;
+    drop(desk.fact(Fact::Link(Signal::Down), 3));
+    desk.see(WORN, FREE, 4);
+    assert!(desk.due(4));
+}

@@ -21,13 +21,20 @@ struct Want {
     due: Option<Duration>,
 }
 
+/// The pair holding the session, from `Signal::Up` to `Signal::Lost`.
+#[derive(Debug, Clone, Copy)]
+struct Holder {
+    device: BdAddr,
+    /// True from `Signal::Up` to `Signal::Down`, so a dropped link in `Backoff` or `Grace` never blocks another pair.
+    up: bool,
+    worn: bool,
+    /// The holder reported that it is not worn, which silence never means.
+    off: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Beside {
-    /// The device of the session, from `Signal::Up` to `Signal::Lost`.
-    holder: Option<BdAddr>,
-    holder_worn: bool,
-    /// The holder reported that it is not worn, which silence never means.
-    holder_off: bool,
+    holder: Option<Holder>,
     /// Whether each pair was worn when last heard, or when its own session ended.
     seen: Vec<(BdAddr, bool)>,
     listening_since: Option<Duration>,
@@ -44,55 +51,72 @@ pub(super) fn off(state: &State) -> bool {
 }
 
 impl Beside {
-    pub(super) const fn holder(&self) -> Option<BdAddr> {
-        self.holder
+    pub(super) fn holder(&self) -> Option<BdAddr> {
+        self.holder.map(|holder| holder.device)
     }
 
-    pub(super) const fn holder_off(&self) -> bool {
-        self.holder_off
+    pub(super) fn holder_off(&self) -> bool {
+        self.holder.is_some_and(|holder| holder.off)
     }
 
     pub(super) const fn leaving(&self) -> bool {
         self.leaving
     }
 
+    pub(super) const fn switching(&self) -> bool {
+        self.want.is_some()
+    }
+
+    /// A linked pair whose control channel is still up and not reported off keeps the session.
+    fn holder_blocks(&self) -> bool {
+        self.holder.is_some_and(|holder| holder.up && !holder.off)
+    }
+
     pub(super) fn follow(&mut self, signal: &Signal, now: Duration) {
         match signal {
             Signal::Up { device } => {
                 self.seen.retain(|(seen, _)| seen != device);
-                self.holder = Some(*device);
-                self.holder_worn = false;
-                self.holder_off = false;
+                self.holder = Some(Holder {
+                    device: *device,
+                    up: true,
+                    worn: false,
+                    off: false,
+                });
                 self.leaving = false;
                 self.want = None;
             }
+            Signal::Down => {
+                if let Some(holder) = &mut self.holder {
+                    holder.up = false;
+                }
+            }
             Signal::Lost { device, .. } => {
                 // Pods worn as their session ended were let go on purpose, so only putting them on again counts.
-                if self.holder.take() == Some(*device) {
-                    self.note(*device, self.holder_worn);
+                if let Some(holder) = self.holder.take()
+                    && holder.device == *device
+                {
+                    self.note(*device, holder.worn);
                 }
-                self.holder_off = false;
                 self.leaving = false;
                 if let Some(want) = &mut self.want {
                     want.due = Some(now);
                 }
             }
-            Signal::Down
-            | Signal::Keys(_)
-            | Signal::Uplink(_)
-            | Signal::Awareness(_)
-            | Signal::Routing(_) => {}
+            Signal::Keys(_) | Signal::Uplink(_) | Signal::Awareness(_) | Signal::Routing(_) => {}
         }
     }
 
     /// The linked pods' own ear report; one put back on keeps the session.
     pub(super) fn holder_changed(&mut self, state: &State) {
-        if self.holder.is_none() || !state.connected {
+        if !state.connected {
             return;
         }
-        self.holder_worn = state.ear.any_in_ear();
-        self.holder_off = off(state);
-        if self.holder_worn {
+        let Some(holder) = &mut self.holder else {
+            return;
+        };
+        holder.worn = state.ear.any_in_ear();
+        holder.off = off(state);
+        if holder.worn {
             self.cancel();
         }
     }
@@ -118,16 +142,20 @@ impl Beside {
         open: bool,
         now: Duration,
     ) -> Option<&'static str> {
-        let before = self.note(device, worn);
         if !worn {
+            self.note(device, false);
             self.want = self.want.filter(|want| want.device != device);
             return None;
         }
+        if self.holder_blocks() {
+            return None;
+        }
+        let before = self.note(device, true);
         let silent = self
             .listening_since
             .is_some_and(|since| now.saturating_sub(since) >= Duration::from_millis(SILENT_MS));
         let put_on = before.map_or(self.holder.is_some() || silent, |was_worn| !was_worn);
-        if !put_on || (self.holder.is_some() && !self.holder_off) {
+        if !put_on {
             return None;
         }
         if !open {
