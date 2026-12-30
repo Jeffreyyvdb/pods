@@ -26,7 +26,7 @@ mod tests {
         bus_address, bus_socket, changes_rule, owned_connection, start_bus, start_daemon,
     };
     use super::support::players::PROPERTIES;
-    use super::support::relay::Relay;
+    use super::support::relay::{Fault, Relay};
     use super::support::{HANG_LIMIT, Session, binary, log_lines, wait_for};
 
     /// How the daemon's line about a taken name starts, from `serve` in `src/daemon/dbus.rs`.
@@ -227,8 +227,8 @@ mod tests {
         assert_eq!(log_lines(&daemon.log()), ["SIGTERM received, stopping"]);
     }
 
-    #[test]
-    fn a_message_with_an_unknown_header_field_leaves_the_daemon_answering() {
+    /// Puts `fault` on a call to the daemon, then checks that this call and a later one are answered.
+    fn answers_after(fault: Fault) {
         let session = Session::new();
         let bus = start_bus(&session, "bus");
         let relay_path = session.dir.path().join("relay.sock");
@@ -241,16 +241,16 @@ mod tests {
         let exchange = async {
             let first = owned_connection(&bus.address, &daemon).await;
             let before = text(&get(&first, "EarDetection").await);
-            relay.add_unknown_field();
+            relay.inject(fault);
             let carrier = try_get(&first, "EarDetection").await;
-            relay.wait_unknown_field_written();
+            relay.wait_injected();
             // Asked before `carrier` is judged, since only a later call tells a dead reader from one refused message.
             let second = owned_connection(&bus.address, &daemon).await;
             let after = try_get(&second, "EarDetection")
                 .await
                 .unwrap_or_else(|error| {
                     panic!(
-                        "the daemon owns its name but answers no call after the unknown header field: {error}: {}",
+                        "the daemon owns its name but answers no call after {fault:?}: {error}: {}",
                         daemon.log()
                     )
                 });
@@ -261,6 +261,21 @@ mod tests {
             runtime.block_on(async { tokio::time::timeout(CONVERSATION_LIMIT, exchange).await });
         finished.unwrap();
         assert_eq!(daemon.stop().code(), Some(0));
+    }
+
+    #[test]
+    fn a_message_with_an_unknown_header_field_leaves_the_daemon_answering() {
+        answers_after(Fault::UnknownField);
+    }
+
+    #[test]
+    fn an_invalid_message_leaves_the_daemon_answering() {
+        answers_after(Fault::ZeroSerialAhead);
+    }
+
+    #[test]
+    fn a_message_of_an_unknown_type_leaves_the_daemon_answering() {
+        answers_after(Fault::UnknownTypeAhead);
     }
 
     #[test]

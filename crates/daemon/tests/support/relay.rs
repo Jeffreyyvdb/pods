@@ -1,4 +1,4 @@
-//! A unix socket in front of a private bus that copies bytes both ways for each client, can cut every client at once, and can add an undefined header field to one message.
+//! A unix socket in front of a private bus that copies bytes both ways for each client, can cut every client at once, and can put a fault into one message or ahead of it.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::mem;
@@ -18,15 +18,32 @@ const LITTLE_ENDIAN: u8 = b'l';
 const FIXED_HEADER: usize = 16;
 const BODY_LENGTH: Range<usize> = 4..8;
 const FIELDS_LENGTH: Range<usize> = 12..16;
+/// Where a message holds its type and its serial number.
+const TYPE: usize = 1;
+const SERIAL: Range<usize> = 8..12;
 /// Every header field, and the body after them, starts on a multiple of this.
 const FIELD_ALIGNMENT: usize = 8;
 /// Header field code 200, which the D-Bus specification does not define, with the byte 1 as its variant.
 const UNKNOWN_FIELD: [u8; 5] = [200, 1, b'y', 0, 1];
 
-/// Whether the next message to a client is to gain `UNKNOWN_FIELD`, and whether one that did was written.
+/// Message type 5, which the D-Bus specification does not define.
+const UNKNOWN_TYPE: u8 = 5;
+
+/// What the relay does to the next message to a client; `dbus-daemon` itself passes on none of these.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Fault {
+    /// The message gains `UNKNOWN_FIELD`.
+    UnknownField,
+    /// A copy whose serial number is 0, which the specification forbids, goes ahead of the message.
+    ZeroSerialAhead,
+    /// A copy of `UNKNOWN_TYPE` goes ahead of the message.
+    UnknownTypeAhead,
+}
+
+/// The fault the next message to a client is to carry, and whether one that did was written.
 #[derive(Default)]
-struct UnknownField {
-    wanted: AtomicBool,
+struct Injection {
+    wanted: Mutex<Option<Fault>>,
     written: AtomicBool,
 }
 
@@ -42,7 +59,7 @@ pub(crate) struct Relay {
     path: PathBuf,
     stopping: Arc<AtomicBool>,
     clients: Arc<Mutex<Clients>>,
-    unknown_field: Arc<UnknownField>,
+    injection: Arc<Injection>,
     accepting: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -54,19 +71,19 @@ impl Relay {
         });
         let stopping = Arc::new(AtomicBool::new(false));
         let clients = Arc::new(Mutex::new(Clients::default()));
-        let unknown_field = Arc::new(UnknownField::default());
+        let injection = Arc::new(Injection::default());
         let accepting = {
             let stopping = Arc::clone(&stopping);
             let clients = Arc::clone(&clients);
-            let unknown_field = Arc::clone(&unknown_field);
+            let injection = Arc::clone(&injection);
             let target = target.to_owned();
-            thread::spawn(move || accept(&listener, &target, &stopping, &clients, &unknown_field))
+            thread::spawn(move || accept(&listener, &target, &stopping, &clients, &injection))
         };
         Self {
             path: path.to_owned(),
             stopping,
             clients,
-            unknown_field,
+            injection,
             accepting: Some(accepting),
         }
     }
@@ -75,15 +92,15 @@ impl Relay {
         format!("unix:path={}", self.path.display())
     }
 
-    /// Adds an undefined header field to the next message to any client, since `dbus-daemon` drops such a field from what it passes on.
-    pub(crate) fn add_unknown_field(&self) {
-        self.unknown_field.wanted.store(true, Ordering::SeqCst);
+    /// Puts `fault` into the next message to any client.
+    pub(crate) fn inject(&self, fault: Fault) {
+        *lock(&self.injection.wanted) = Some(fault);
     }
 
-    /// Returns once a client's socket took the message with the added field, failing the test if none does.
-    pub(crate) fn wait_unknown_field_written(&self) {
-        wait_for("a relayed message with an unknown header field", || {
-            let written = self.unknown_field.written.load(Ordering::SeqCst);
+    /// Returns once a client's socket took the message with the fault, failing the test if none does.
+    pub(crate) fn wait_injected(&self) {
+        wait_for("a relayed message with a fault", || {
+            let written = self.injection.written.load(Ordering::SeqCst);
             written.then_some(())
         });
     }
@@ -137,8 +154,8 @@ fn report(failure: &str) {
     }
 }
 
-fn lock(clients: &Mutex<Clients>) -> MutexGuard<'_, Clients> {
-    clients.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Relays every client until `stopping` is set.
@@ -147,7 +164,7 @@ fn accept(
     target: &Path,
     stopping: &AtomicBool,
     clients: &Mutex<Clients>,
-    unknown_field: &Arc<UnknownField>,
+    injection: &Arc<Injection>,
 ) -> Result<(), String> {
     loop {
         let (client, _) = listener
@@ -162,7 +179,7 @@ fn accept(
                 target.display()
             )
         })?;
-        relay(client, bus, clients, unknown_field)
+        relay(client, bus, clients, injection)
             .map_err(|error| format!("the relay cannot copy a socket: {error}"))?;
     }
 }
@@ -172,7 +189,7 @@ fn relay(
     client: UnixStream,
     bus: UnixStream,
     clients: &Mutex<Clients>,
-    unknown_field: &Arc<UnknownField>,
+    injection: &Arc<Injection>,
 ) -> io::Result<()> {
     let streams = [client.try_clone()?, bus.try_clone()?];
     let back = [bus.try_clone()?, client.try_clone()?];
@@ -182,9 +199,9 @@ fn relay(
         .copies
         .push(thread::spawn(move || copy(&client, &bus)));
     let [from, to] = back;
-    let unknown_field = Arc::clone(unknown_field);
+    let injection = Arc::clone(injection);
     clients.copies.push(thread::spawn(move || {
-        copy_to_client(&from, &to, &unknown_field);
+        copy_to_client(&from, &to, &injection);
     }));
     Ok(())
 }
@@ -195,21 +212,33 @@ fn copy(mut from: &UnixStream, mut to: &UnixStream) {
     to.shutdown(Shutdown::Write).ok();
 }
 
-/// As `copy`, but one whole message at a time, so that an added field lands inside a message.
-fn copy_to_client(from: &UnixStream, mut to: &UnixStream, unknown_field: &UnknownField) {
+/// As `copy`, but one whole message at a time, so that a fault lands on a message boundary or inside one message.
+fn copy_to_client(from: &UnixStream, mut to: &UnixStream, injection: &Injection) {
     let mut from = BufReader::new(from);
     while let Ok(mut message) = read_one(&mut from)
         && let Some(&first) = message.first()
     {
-        let adding = first == LITTLE_ENDIAN && unknown_field.wanted.swap(false, Ordering::SeqCst);
-        if adding {
-            append_unknown_field(&mut message);
+        // A line of the handshake leaves the fault for the first message.
+        let fault = if first == LITTLE_ENDIAN {
+            lock(&injection.wanted).take()
+        } else {
+            None
+        };
+        match fault {
+            Some(Fault::UnknownField) => append_unknown_field(&mut message),
+            Some(Fault::ZeroSerialAhead) => put_copy_ahead(&mut message, |copy| {
+                copy[SERIAL].fill(0);
+            }),
+            Some(Fault::UnknownTypeAhead) => put_copy_ahead(&mut message, |copy| {
+                copy[TYPE] = UNKNOWN_TYPE;
+            }),
+            None => {}
         }
         if to.write_all(&message).is_err() {
             break;
         }
-        if adding {
-            unknown_field.written.store(true, Ordering::SeqCst);
+        if fault.is_some() {
+            injection.written.store(true, Ordering::SeqCst);
         }
     }
     to.shutdown(Shutdown::Write).ok();
@@ -238,6 +267,13 @@ fn append_unknown_field(message: &mut Vec<u8>) {
     message[FIELDS_LENGTH].copy_from_slice(&fields_length.to_le_bytes());
     message.resize(message.len().next_multiple_of(FIELD_ALIGNMENT), 0);
     message.extend(body);
+}
+
+/// Puts a copy that `spoil` changed before the message, which itself stays as it was.
+fn put_copy_ahead(message: &mut Vec<u8>, spoil: impl FnOnce(&mut Vec<u8>)) {
+    let mut copy = message.clone();
+    spoil(&mut copy);
+    message.splice(0..0, copy);
 }
 
 fn body_start(message: &[u8]) -> usize {
