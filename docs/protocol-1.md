@@ -86,7 +86,7 @@ level included.
 | `one_bud_anc` | `true` or `false` |
 | `adaptive_level` | a whole number from 0 to 100, written in decimal, with an optional leading `+` or `-` and optional trailing ASCII spaces, tabs or line breaks |
 | `notifications` | `true` (desktop notices on) or `false` (no desktop notice is sent) |
-| `microphone` | `auto`, `always` or `off`: whether the daemon may use the AirPods' microphone. With `auto` or `always`, the daemon tries to arm dictation while the link is up. `always` starts the AirPods' microphone uplink while the link is up, the model number is known and a bud is worn. Under the same conditions, `auto` starts it for a recorder routed to the uplink or when a client requests fast capture when DoAP is neither arming nor armed and no recording is routed to DoAP. It also probes models whose support is still unknown after trying to arm dictation. `off` removes the microphone source and closes the dictation channel at once. It stops the uplink once no bud is worn or the AirPods' sink is suspended or gone. Stopping the daemon does the same, except that it stops the uplink even while a worn bud's sink plays; it restores the sink unless that is suspended or gone, and waits at most 2 seconds for the uplink stop and restore. Any other end of the want while the link holds lets the uplink linger first, as the `mic` reply says. While a headset profile is active, the source is withdrawn, uplink START and STOP wait, and uplink restores are dropped; a daemon stopped then leaves the uplink running. |
+| `microphone` | `auto`, `always` or `off`: whether the daemon may use the AirPods' microphone. With `auto` or `always`, the daemon tries to arm dictation while the link is up. `always` starts the AirPods' microphone uplink while the link is up, the model number is known and a bud is worn. Under the same conditions, `auto` starts it for a recorder routed to the uplink or when a client requests fast capture when DoAP is neither arming nor armed and no recording is routed to DoAP. It also probes models whose support is still unknown after trying to arm dictation. `off` removes the microphone source and closes the dictation channel at once. It stops the uplink once no bud is worn or the AirPods' sink is suspended or gone; both AirPods 5 variants stop it even while a worn bud's sink plays, and restore the sink. Stopping the daemon does the same, except that every model stops the uplink even while a worn bud's sink plays; it restores the sink unless that is suspended or gone, and waits at most 2 seconds for the uplink stop and restore. Any other end of the want while the link holds lets the uplink linger first, as the `mic` reply says. While a headset profile is active, the source is withdrawn, uplink START and STOP wait, and uplink restores are dropped; a daemon stopped then leaves the uplink running. |
 
 `ear_detection`, `notifications` and `microphone` are kept across restarts in
 `settings.json` beside the state file, readable only by its owner. When that
@@ -186,12 +186,22 @@ A reply carries the request's `id` and `ok`.
   on for a minute, or a few seconds once the last bud is out. Its STOP then
   waits, with `mic` still `live`, while a bud is worn and the AirPods' sink is
   not known to be suspended or gone, and goes out once the sink is, or once the
-  last bud has been out those few seconds. `off` skips the linger: its STOP
-  goes out at once when no bud is worn or the sink is suspended or gone, and
-  waits the same way otherwise. A stop of the daemon skips both the linger and
-  the quiet-sink wait and sends STOP at once, restoring playback when the sink
-  is not suspended or gone. Once a STOP is waiting, a suspended or absent sink
-  releases it even during the last bud's grace.
+  last bud has been out those few seconds. While a linked recorder awaits its
+  route, each of these STOPs and the one after a late START is held for up to
+  100 ms, until the route is decided or the recorder leaves. `off`, a sleep and
+  a stop of the daemon do not wait for the route. `off` skips the linger: its
+  STOP goes out at once when no bud is worn or the sink is suspended or gone,
+  and waits the same way otherwise. Both AirPods 5 variants (`Model::AirPods5` and
+  `Model::AirPods5WirelessCase`) degrade A2DP playback while the `0x58` uplink
+  runs. They skip the quiet-sink wait once STOP is due after the linger, on
+  `off`, or after a late START with no current want. With a bud worn, they stop
+  quietly without a restore if the sink is suspended or absent, and stop over
+  playback and restore the sink otherwise. A STOP held back by sleep goes out
+  after the wake under the same rules.
+  A stop of the daemon skips both the linger and the quiet-sink wait and sends
+  STOP at once, restoring playback when the sink is not suspended or gone.
+  Once a STOP is waiting, a suspended or absent sink releases it even during
+  the last bud's grace.
   After stopping an uplink it started, the daemon suspends and resumes the
   sink to reopen a stream the uplink's end broke. A STOP sent for a suspended
   or absent sink begins with no restore owed. If the sink becomes active or
@@ -220,8 +230,8 @@ A reply carries the request's `id` and `ok`.
   uplink restore due during the block, including one owed before it. It only
   reads the profile and holds uplink START while waiting for the first profile
   read from a connected audio server.
-  At the edge into sleep a running uplink is stopped with no restore when no
-  bud is worn or the sink is suspended or gone, and is left
+  On every model, at the edge into sleep a running uplink is stopped with no
+  restore when no bud is worn or the sink is suspended or gone, and is left
   running otherwise, as the sleep ends the link; a START waiting for its answer
   is dropped; after the wake a stopped uplink starts again while it is wanted.
   Its `mic_start_failures` counts every START left unanswered, each try once,

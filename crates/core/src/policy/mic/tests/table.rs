@@ -396,6 +396,13 @@ const OUTSIDE_THE_TABLE: &[&str] = &[
     "always_sends_no_start_without_a_model_number",
     "a_settings_file_with_a_bad_model_entry_is_refused",
     "a_seventeenth_model_drops_the_oldest",
+    // The table does not vary the model.
+    "airpods_5_off_during_playback_stops_at_once_and_restores_the_sink",
+    "airpods_5_off_with_a_suspended_sink_stops_without_sink_calls",
+    "airpods_5_off_while_asleep_over_playback_stops_after_the_wake",
+    "airpods_5_quiet_sink_releases_an_off_owed_asleep_during_the_bud_grace",
+    // The table has no pending recorder route.
+    "airpods_5_keeps_a_late_uplink_while_the_recorder_route_waits",
     // The table does not track ownership across unsolicited and late START markers.
     "a_call_after_an_unsolicited_uplink_marker_starts_on_try_one",
     "unsolicited_uplink_markers_leave_a_playing_sink_alone",
