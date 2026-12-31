@@ -35,11 +35,18 @@ binary_id(=xtask::probe_source_live)
 '''
 test-group = 'realtime-audio'
 
-# These lose graph cycles beside CPU-heavy or daemon tests on 4 vCPUs. Outside the group, no other test starts while one waits for its 8 threads.
+# Two dictation graphs at once starve each other on 4 vCPUs, so one takes over half of the 16 threads.
 [[profile.ci.overrides]]
 filter = '''
 binary_id(=pods::dictation) |
-binary_id(=pods::dictation_slow) |
+binary_id(=pods::dictation_slow)
+'''
+test-group = '@global'
+threads-required = 9
+
+# These lose graph cycles beside CPU-heavy or daemon tests on 4 vCPUs. Outside the group, no other test starts while one waits for its 8 threads.
+[[profile.ci.overrides]]
+filter = '''
 binary_id(=pods::source_audio) |
 binary_id(=pods::source_audio_slow) |
 binary_id(=pods-pw::no_alloc) |
