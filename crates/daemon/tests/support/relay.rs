@@ -1,13 +1,51 @@
-//! A unix socket in front of a private bus that copies bytes both ways for each client, and can cut every client at once.
+//! A unix socket in front of a private bus that copies bytes both ways for each client, can cut every client at once, and can put a fault into one message or ahead of it.
 
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::mem;
 use std::net::Shutdown;
+use std::ops::Range;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+
+use super::wait_for;
+
+/// The first byte of every message. corner: little endian hosts only
+const LITTLE_ENDIAN: u8 = b'l';
+/// The part of a message before its header fields, and where it holds the lengths of the body and of the fields.
+const FIXED_HEADER: usize = 16;
+const BODY_LENGTH: Range<usize> = 4..8;
+const FIELDS_LENGTH: Range<usize> = 12..16;
+/// Where a message holds its type and its serial number.
+const TYPE: usize = 1;
+const SERIAL: Range<usize> = 8..12;
+/// Every header field, and the body after them, starts on a multiple of this.
+const FIELD_ALIGNMENT: usize = 8;
+/// Header field code 200, which the D-Bus specification does not define, with the byte 1 as its variant.
+const UNKNOWN_FIELD: [u8; 5] = [200, 1, b'y', 0, 1];
+
+/// Message type 5, which the D-Bus specification does not define.
+const UNKNOWN_TYPE: u8 = 5;
+
+/// What the relay does to the next message to a client; `dbus-daemon` itself passes on none of these.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Fault {
+    /// The message gains `UNKNOWN_FIELD`.
+    UnknownField,
+    /// A copy whose serial number is 0, which the specification forbids, goes ahead of the message.
+    ZeroSerialAhead,
+    /// A copy of `UNKNOWN_TYPE` goes ahead of the message.
+    UnknownTypeAhead,
+}
+
+/// The fault the next message to a client is to carry, and whether one that did was written.
+#[derive(Default)]
+struct Injection {
+    wanted: Mutex<Option<Fault>>,
+    written: AtomicBool,
+}
 
 /// One end of each side of every client relayed so far, and the threads copying between them.
 #[derive(Default)]
@@ -21,6 +59,7 @@ pub(crate) struct Relay {
     path: PathBuf,
     stopping: Arc<AtomicBool>,
     clients: Arc<Mutex<Clients>>,
+    injection: Arc<Injection>,
     accepting: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -32,22 +71,38 @@ impl Relay {
         });
         let stopping = Arc::new(AtomicBool::new(false));
         let clients = Arc::new(Mutex::new(Clients::default()));
+        let injection = Arc::new(Injection::default());
         let accepting = {
             let stopping = Arc::clone(&stopping);
             let clients = Arc::clone(&clients);
+            let injection = Arc::clone(&injection);
             let target = target.to_owned();
-            thread::spawn(move || accept(&listener, &target, &stopping, &clients))
+            thread::spawn(move || accept(&listener, &target, &stopping, &clients, &injection))
         };
         Self {
             path: path.to_owned(),
             stopping,
             clients,
+            injection,
             accepting: Some(accepting),
         }
     }
 
     pub(crate) fn address(&self) -> String {
         format!("unix:path={}", self.path.display())
+    }
+
+    /// Puts `fault` into the next message to any client.
+    pub(crate) fn inject(&self, fault: Fault) {
+        *lock(&self.injection.wanted) = Some(fault);
+    }
+
+    /// Returns once a client's socket took the message with the fault, failing the test if none does.
+    pub(crate) fn wait_injected(&self) {
+        wait_for("a relayed message with a fault", || {
+            let written = self.injection.written.load(Ordering::SeqCst);
+            written.then_some(())
+        });
     }
 
     /// Closes every relayed connection; the listener stays, so a client that dials again gets through.
@@ -99,8 +154,8 @@ fn report(failure: &str) {
     }
 }
 
-fn lock(clients: &Mutex<Clients>) -> MutexGuard<'_, Clients> {
-    clients.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Relays every client until `stopping` is set.
@@ -109,6 +164,7 @@ fn accept(
     target: &Path,
     stopping: &AtomicBool,
     clients: &Mutex<Clients>,
+    injection: &Arc<Injection>,
 ) -> Result<(), String> {
     loop {
         let (client, _) = listener
@@ -123,13 +179,18 @@ fn accept(
                 target.display()
             )
         })?;
-        relay(client, bus, clients)
+        relay(client, bus, clients, injection)
             .map_err(|error| format!("the relay cannot copy a socket: {error}"))?;
     }
 }
 
 /// Starts the two copy threads of one client and keeps a handle on each side for `cut`.
-fn relay(client: UnixStream, bus: UnixStream, clients: &Mutex<Clients>) -> io::Result<()> {
+fn relay(
+    client: UnixStream,
+    bus: UnixStream,
+    clients: &Mutex<Clients>,
+    injection: &Arc<Injection>,
+) -> io::Result<()> {
     let streams = [client.try_clone()?, bus.try_clone()?];
     let back = [bus.try_clone()?, client.try_clone()?];
     let mut clients = lock(clients);
@@ -138,7 +199,10 @@ fn relay(client: UnixStream, bus: UnixStream, clients: &Mutex<Clients>) -> io::R
         .copies
         .push(thread::spawn(move || copy(&client, &bus)));
     let [from, to] = back;
-    clients.copies.push(thread::spawn(move || copy(&from, &to)));
+    let injection = Arc::clone(injection);
+    clients.copies.push(thread::spawn(move || {
+        copy_to_client(&from, &to, &injection);
+    }));
     Ok(())
 }
 
@@ -146,4 +210,80 @@ fn relay(client: UnixStream, bus: UnixStream, clients: &Mutex<Clients>) -> io::R
 fn copy(mut from: &UnixStream, mut to: &UnixStream) {
     io::copy(&mut from, &mut to).ok();
     to.shutdown(Shutdown::Write).ok();
+}
+
+/// As `copy`, but one whole message at a time, so that a fault lands on a message boundary or inside one message.
+fn copy_to_client(from: &UnixStream, mut to: &UnixStream, injection: &Injection) {
+    let mut from = BufReader::new(from);
+    while let Ok(mut message) = read_one(&mut from)
+        && let Some(&first) = message.first()
+    {
+        // A line of the handshake leaves the fault for the first message.
+        let fault = if first == LITTLE_ENDIAN {
+            lock(&injection.wanted).take()
+        } else {
+            None
+        };
+        match fault {
+            Some(Fault::UnknownField) => append_unknown_field(&mut message),
+            Some(Fault::ZeroSerialAhead) => put_copy_ahead(&mut message, |copy| {
+                copy[SERIAL].fill(0);
+            }),
+            Some(Fault::UnknownTypeAhead) => put_copy_ahead(&mut message, |copy| {
+                copy[TYPE] = UNKNOWN_TYPE;
+            }),
+            None => {}
+        }
+        if to.write_all(&message).is_err() {
+            break;
+        }
+        if fault.is_some() {
+            injection.written.store(true, Ordering::SeqCst);
+        }
+    }
+    to.shutdown(Shutdown::Write).ok();
+}
+
+/// One message, or one line of the handshake before them, or nothing at the end; sample `OK 6f1c\r\n`, then a header as at `length`, its fields and its body.
+fn read_one(from: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut message = Vec::new();
+    if from.fill_buf()?.first() == Some(&LITTLE_ENDIAN) {
+        message.resize(FIXED_HEADER, 0);
+        from.read_exact(&mut message)?;
+        let body_length = length(&message, BODY_LENGTH);
+        message.resize(body_start(&message).saturating_add(body_length), 0);
+        from.read_exact(&mut message[FIXED_HEADER..])?;
+    } else {
+        from.read_until(b'\n', &mut message)?;
+    }
+    Ok(message)
+}
+
+/// Puts `UNKNOWN_FIELD` after the last header field and leaves the body as it was.
+fn append_unknown_field(message: &mut Vec<u8>) {
+    let body = message.split_off(body_start(message));
+    message.extend(UNKNOWN_FIELD);
+    let fields_length = u32::try_from(message[FIXED_HEADER..].len()).unwrap();
+    message[FIELDS_LENGTH].copy_from_slice(&fields_length.to_le_bytes());
+    message.resize(message.len().next_multiple_of(FIELD_ALIGNMENT), 0);
+    message.extend(body);
+}
+
+/// Puts a copy that `spoil` changed before the message, which itself stays as it was.
+fn put_copy_ahead(message: &mut Vec<u8>, spoil: impl FnOnce(&mut Vec<u8>)) {
+    let mut copy = message.clone();
+    spoil(&mut copy);
+    message.splice(0..0, copy);
+}
+
+fn body_start(message: &[u8]) -> usize {
+    FIXED_HEADER
+        .saturating_add(length(message, FIELDS_LENGTH))
+        .next_multiple_of(FIELD_ALIGNMENT)
+}
+
+/// One length of a fixed header; sample `6c 04 00 01 18 00 00 00 05 00 00 00 75 00 00 00`: 24 bytes of body, 117 of fields.
+fn length(message: &[u8], at: Range<usize>) -> usize {
+    let bytes = message[at].try_into().unwrap();
+    usize::try_from(u32::from_le_bytes(bytes)).unwrap()
 }

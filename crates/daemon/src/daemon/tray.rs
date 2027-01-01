@@ -179,7 +179,7 @@ async fn run(connection: &Connection, hub: Hub) -> zbus::Result<()> {
                 log(&format!("desktop tray: cannot announce changes: {error}"));
             }
         },
-        both(watch_host(connection), async {
+        both(Box::pin(watch_host(connection)), async {
             if let Err(error) = show_refusals(connection, outcomes).await {
                 log(&format!("desktop tray: cannot show a refusal: {error}"));
             }

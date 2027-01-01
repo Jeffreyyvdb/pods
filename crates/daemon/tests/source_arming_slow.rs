@@ -16,18 +16,21 @@ mod tests {
 
     use crate::support::audio::protocol::SinkState;
     use pods_core::policy::mic::{
-        BUD_GRACE_MS, STOP_NOT_WORN_LINE, STOP_QUIET_LINE, STOP_WAITS_LINE, UPLINK_LINGER_MS,
+        BUD_GRACE_MS, STOP_NOT_WORN_LINE, STOP_PLAYBACK_LINE, STOP_QUIET_LINE, STOP_WAITS_LINE,
+        UPLINK_LINGER_MS,
     };
+    use pods_fake::Profile;
     use pods_pw::source::PW_OPEN_MS;
-    use pods_pwrig::{SOCKET, Server};
+    use pods_pwrig::{Recorder, SOCKET, Server};
     use pods_samples::MODEL_NUMBER;
 
     use super::support::audio::{FakeAudio, LADDER_MS, Volumes};
     use super::support::pipewire::{start, wait_node};
     use super::support::rig::{Device, REAL_TIME_SLACK, Rig, assert_gap};
     use super::support::uplink::{
-        assert_after, assert_no_sink_call, link_heard, move_sink, read_up_to_now, rig_with_audio,
-        starts, stops, take_out, the_stop_after, wait_mic, wait_restore, wait_starts, wait_stop,
+        assert_after, assert_hold, assert_no_sink_call, link_heard, move_sink, read_up_to_now,
+        rig_with_audio, rig_with_audio_profile, starts, stops, take_out, the_stop_after, wait_mic,
+        wait_restore, wait_starts, wait_stop,
     };
     use super::support::{HANG_LIMIT, wait_for, wait_within};
 
@@ -48,6 +51,42 @@ mod tests {
         wait_starts(&device, 1);
         wait_mic(&rig, "live");
         (rig, device, audio, pipewire, client)
+    }
+
+    #[test]
+    #[ignore = "the full linger at real time; the slow job runs it"]
+    fn airpods_5_restores_playback_one_linger_after_the_recorder_leaves() {
+        const MODEL: &str = "A3531";
+        let profile = Profile {
+            model_number: MODEL.to_owned(),
+            ..Profile::default()
+        };
+        let (mut rig, device, audio) =
+            rig_with_audio_profile("auto", &[MODEL], SinkState::Running, profile);
+        let pipewire = start(&rig);
+        link_heard(&rig, &device);
+        let status = wait_mic(&rig, "ready");
+        assert_eq!(status["model_number"], MODEL);
+        let source = status["mic_source"].as_str().unwrap();
+        let path = rig.session().dir.path().join("call.wav");
+        let recorder = Recorder::program(&pipewire, source, &path);
+        pipewire.link(source, recorder.node());
+        wait_mic(&rig, "recording");
+
+        let before = Instant::now();
+        drop(recorder.finish());
+        wait_mic(&rig, "live");
+        let left = (before, Instant::now());
+        let stop = the_stop_after(&device, LINGER);
+        assert_after("the STOP after the recorder left", left, stop, LINGER);
+        rig.wait_logged(STOP_PLAYBACK_LINE);
+        let (suspended, resumed) = wait_restore(&audio, &device);
+        assert!(stop < suspended, "the sink call before the STOP");
+        assert_hold(suspended, resumed);
+        wait_mic(&rig, "ready");
+        assert_eq!(starts(&device).len(), 1);
+        assert_eq!(stops(&device).len(), 1);
+        rig.finish();
     }
 
     #[test]

@@ -62,7 +62,7 @@ jobs:
                 pw_ffi=true ;;
             esac
             case "$path" in
-              crates/pw/*|crates/pwrig/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci.yml)
+              crates/pw/*|crates/pwrig/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.config/nextest.toml|.github/workflows/ci.yml)
                 pw_sanitize=true ;;
             esac
             case "$path" in
@@ -299,6 +299,7 @@ jobs:
       ASAN_OPTIONS: fast_unwind_on_malloc=0:allow_addr2line=1
       LSAN_OPTIONS: suppressions=${{ github.workspace }}/crates/pw/lsan.supp:print_suppressions=0
       NEXTEST_SUCCESS_OUTPUT: final
+      NEXTEST_PROFILE: ci
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -309,7 +310,8 @@ jobs:
           tool: cargo-nextest
       - run: packaging/ci/apt-install.sh pipewire pipewire-bin
       - run: rustup toolchain install nightly-2026-11-20 --profile minimal
-      - run: cargo +nightly-2026-11-20 nextest run -p pods-pw --locked --target x86_64-unknown-linux-gnu
+      # Run ASan PipeWire graphs one at a time on 4 vCPUs so audio tests do not starve each other.
+      - run: cargo +nightly-2026-11-20 nextest run -p pods-pw --locked --target x86_64-unknown-linux-gnu --test-threads 1
 
   home-manager:
     needs: [changes]

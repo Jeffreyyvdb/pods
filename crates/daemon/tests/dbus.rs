@@ -13,19 +13,26 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::future::poll_fn;
+    use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::pin::Pin;
+    use std::time::Duration;
 
     use pods_core::command::CommandError;
     use tokio::runtime::Builder as RuntimeBuilder;
+    use tokio::sync::oneshot;
+    use zbus::connection::Builder as BusBuilder;
     use zbus::export::futures_core::Stream;
-    use zbus::{Connection, MessageStream, OwnedVariant};
+    use zbus::message::Type as MessageType;
+    use zbus::object_server::ObjectServer;
+    use zbus::{Connection, Guid, Message, MessageStream, OwnedVariant, fdo, interface};
 
     use super::support::bus::{
         BUS_NAME, CONVERSATION_LIMIT, INTERFACE, Listener, NO_SESSION_LOG, OBJECT_PATH,
-        bus_address, changes_rule, owned_connection, start_bus, start_daemon,
+        bus_address, bus_socket, changes_rule, owned_connection, start_bus, start_daemon,
     };
     use super::support::players::PROPERTIES;
+    use super::support::relay::{Fault, Relay};
     use super::support::{HANG_LIMIT, Session, binary, log_lines, wait_for};
 
     /// How the daemon's line about a taken name starts, from `serve` in `src/daemon/dbus.rs`.
@@ -39,6 +46,12 @@ mod tests {
     const CONNECT_FAILED: &str = "failed to connect to";
 
     const INTROSPECTABLE_INTERFACE: &str = "org.freedesktop.DBus.Introspectable";
+    const PEER_INTERFACE: &str = "org.freedesktop.DBus.Peer";
+    const TREE_IFACE: &str = "com.superwhisper.PodsTestTree1";
+    const TREE_PATH: &str = "/com/superwhisper/PodsTestTree";
+    const TREE_CHILD_PATH: &str = "/com/superwhisper/PodsTestTree/Child";
+    /// Bounded wait for the object-tree lock-order regression; zbus 6.10.0 deadlocks here.
+    const TREE_LOCK_LIMIT: Duration = Duration::from_secs(2);
 
     /// What `pods <args>` prints, after checking that it exited 0.
     fn client(session: &Session, args: &[&str]) -> String {
@@ -48,6 +61,10 @@ mod tests {
     }
 
     async fn get(client: &Connection, property: &str) -> OwnedVariant {
+        try_get(client, property).await.unwrap()
+    }
+
+    async fn try_get(client: &Connection, property: &str) -> zbus::Result<OwnedVariant> {
         client
             .call_method(
                 Some(BUS_NAME),
@@ -56,11 +73,9 @@ mod tests {
                 "Get",
                 &(INTERFACE, property),
             )
-            .await
-            .unwrap()
+            .await?
             .body()
             .deserialize()
-            .unwrap()
     }
 
     /// The next `PropertiesChanged` from the daemon, as its changed properties.
@@ -224,6 +239,57 @@ mod tests {
         assert_eq!(log_lines(&daemon.log()), ["SIGTERM received, stopping"]);
     }
 
+    /// Puts `fault` on a call to the daemon, then checks that this call and a later one are answered.
+    fn answers_after(fault: Fault) {
+        let session = Session::new();
+        let bus = start_bus(&session, "bus");
+        let relay_path = session.dir.path().join("relay.sock");
+        let relay = Relay::start(&relay_path, &bus_socket(&session, "bus"));
+        let mut daemon = start_daemon(&session, &relay.address(), "daemon.log");
+        let runtime = RuntimeBuilder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let exchange = async {
+            let first = owned_connection(&bus.address, &daemon).await;
+            let before = text(&get(&first, "EarDetection").await);
+            relay.inject(fault);
+            let carrier = try_get(&first, "EarDetection").await;
+            relay.wait_injected();
+            // Asked before `carrier` is judged, since only a later call tells a dead reader from one refused message.
+            let second = owned_connection(&bus.address, &daemon).await;
+            let after = try_get(&second, "EarDetection")
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "the daemon owns its name but answers no call after {fault:?}: {error}: {}",
+                        daemon.log()
+                    )
+                });
+            assert_eq!(text(&after), before);
+            assert_eq!(text(&carrier.unwrap()), before);
+        };
+        let finished =
+            runtime.block_on(async { tokio::time::timeout(CONVERSATION_LIMIT, exchange).await });
+        finished.unwrap();
+        assert_eq!(daemon.stop().code(), Some(0));
+    }
+
+    #[test]
+    fn a_message_with_an_unknown_header_field_leaves_the_daemon_answering() {
+        answers_after(Fault::UnknownField);
+    }
+
+    #[test]
+    fn an_invalid_message_leaves_the_daemon_answering() {
+        answers_after(Fault::ZeroSerialAhead);
+    }
+
+    #[test]
+    fn a_message_of_an_unknown_type_leaves_the_daemon_answering() {
+        answers_after(Fault::UnknownTypeAhead);
+    }
+
     #[test]
     fn daemon_runs_without_a_session_bus() {
         let pointing_nowhere = Session::new();
@@ -253,5 +319,168 @@ mod tests {
             assert!(log.contains(&unreachable), "{log}");
             assert!(log.ends_with("SIGTERM received, stopping\n"), "{log}");
         }
+    }
+
+    struct ChildObject;
+
+    #[interface(name = "com.superwhisper.PodsTestChild1")]
+    impl ChildObject {
+        #[zbus(property)]
+        #[expect(
+            clippy::unused_self,
+            reason = "the interface macro serves a property only from a method"
+        )]
+        fn ready(&self) -> bool {
+            true
+        }
+    }
+
+    struct TreeObject {
+        value: u32,
+        entered: Option<oneshot::Sender<()>>,
+        proceed: Option<oneshot::Receiver<()>>,
+    }
+
+    #[interface(name = "com.superwhisper.PodsTestTree1")]
+    impl TreeObject {
+        #[zbus(property)]
+        fn value(&self) -> u32 {
+            self.value
+        }
+
+        async fn mutate_tree(
+            &mut self,
+            #[zbus(object_server)] server: &ObjectServer,
+        ) -> fdo::Result<bool> {
+            if let Some(entered) = self.entered.take() {
+                entered.send(()).map_err(|()| {
+                    fdo::Error::Failed("the test stopped waiting for MutateTree".to_owned())
+                })?;
+            }
+            if let Some(proceed) = self.proceed.take() {
+                proceed.await.map_err(|error| {
+                    fdo::Error::Failed(format!("MutateTree lost its proceed signal: {error}"))
+                })?;
+            }
+            server
+                .at(TREE_CHILD_PATH, ChildObject)
+                .await
+                .map_err(|error| fdo::Error::Failed(error.to_string()))?;
+            let removed = server
+                .remove::<ChildObject, _>(TREE_CHILD_PATH)
+                .await
+                .map_err(|error| fdo::Error::Failed(error.to_string()))?;
+            self.value = self.value.saturating_add(1);
+            Ok(removed)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum TreeReader {
+        PropertyGet,
+        Introspect,
+    }
+
+    /// zbus RUSTSEC-2026-0752 dependency regression test: a concurrent Get or Introspect must not deadlock a `&mut self` handler that mutates the `ObjectServer` tree, which no production podsd interface does.
+    fn concurrent_tree_mutation_completes(reader: TreeReader) {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let runtime = RuntimeBuilder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (proceed_tx, proceed_rx) = oneshot::channel();
+        let exchange = async move {
+            let service = TreeObject {
+                value: 0,
+                entered: Some(entered_tx),
+                proceed: Some(proceed_rx),
+            };
+            let server_task = tokio::spawn(
+                BusBuilder::unix_stream(server_end)
+                    .server(Guid::generate())
+                    .p2p()
+                    .serve_at(TREE_PATH, service)
+                    .build(),
+            );
+            let client = BusBuilder::unix_stream(client_end)
+                .p2p()
+                .build()
+                .await
+                .unwrap();
+            let _server = server_task.await.unwrap().unwrap();
+            let mut replies = MessageStream::from(&client);
+            let mutator = client.clone();
+            let mutate = tokio::spawn(async move {
+                mutator
+                    .call_method(None::<&str>, TREE_PATH, Some(TREE_IFACE), "MutateTree", &())
+                    .await
+            });
+            tokio::time::timeout(TREE_LOCK_LIMIT, entered_rx)
+                .await
+                .expect("MutateTree did not start in time")
+                .unwrap();
+            let read_request = match reader {
+                TreeReader::PropertyGet => Message::method_call(TREE_PATH, "Get")
+                    .interface(PROPERTIES)
+                    .build(&(TREE_IFACE, "Value"))
+                    .unwrap(),
+                TreeReader::Introspect => Message::method_call(TREE_PATH, "Introspect")
+                    .interface(INTROSPECTABLE_INTERFACE)
+                    .build(&())
+                    .unwrap(),
+            };
+            let read_serial = read_request.primary_header().serial_num();
+            client.send(&read_request).await.unwrap();
+            // Ping travels after `read_request` on the same socket, so the server spawns the reader first.
+            tokio::time::timeout(
+                TREE_LOCK_LIMIT,
+                client.call_method(None::<&str>, TREE_PATH, Some(PEER_INTERFACE), "Ping", &()),
+            )
+            .await
+            .expect("Ping did not complete while MutateTree held the interface lock")
+            .unwrap();
+            tokio::task::yield_now().await;
+            proceed_tx.send(()).unwrap();
+            let completion = async {
+                let removed: bool = mutate.await.unwrap().unwrap().body().deserialize().unwrap();
+                assert!(removed);
+                let read_reply = loop {
+                    let next = poll_fn(|context| Pin::new(&mut replies).poll_next(context));
+                    let message = next.await.unwrap().unwrap();
+                    if message.header().reply_serial() == Some(read_serial) {
+                        break message;
+                    }
+                };
+                assert_eq!(read_reply.message_type(), MessageType::MethodReturn);
+                match reader {
+                    TreeReader::PropertyGet => {
+                        let value: OwnedVariant = read_reply.body().deserialize().unwrap();
+                        assert_eq!(u32::try_from(value).unwrap(), 1);
+                    }
+                    TreeReader::Introspect => {
+                        let xml: String = read_reply.body().deserialize().unwrap();
+                        assert!(xml.contains(TREE_IFACE), "{xml}");
+                    }
+                }
+            };
+            assert!(
+                tokio::time::timeout(TREE_LOCK_LIMIT, completion)
+                    .await
+                    .is_ok(),
+                "ObjectServer deadlocked under concurrent {reader:?} within {TREE_LOCK_LIMIT:?}"
+            );
+        };
+        runtime.block_on(exchange);
+    }
+
+    #[test]
+    fn concurrent_property_get_does_not_deadlock_object_server_mutation() {
+        concurrent_tree_mutation_completes(TreeReader::PropertyGet);
+    }
+
+    #[test]
+    fn concurrent_introspect_does_not_deadlock_object_server_mutation() {
+        concurrent_tree_mutation_completes(TreeReader::Introspect);
     }
 }
