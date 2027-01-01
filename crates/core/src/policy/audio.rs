@@ -136,6 +136,10 @@ pub enum AudioRequest {
     Restore(RestoreId),
     /// A START went out, so a restore still owed is dropped: the newest intent wins.
     CancelRestore,
+    /// Makes another sink the default one, if the followed sink is it and there is another.
+    MoveAside,
+    /// Undoes `MoveAside`, unless the user has chosen another default sink since.
+    MoveBack,
 }
 
 /// The connection follows a device from its link coming up to the device's reset, so a channel retry keeps it.

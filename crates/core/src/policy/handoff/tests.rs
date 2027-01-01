@@ -270,3 +270,58 @@ fn a_request_from_putting_the_pods_on_does_not_stop_playback_here() {
     assert_eq!(idle.step(&state, &asked), [RELEASE]);
     assert_eq!(play(&mut idle, Playback::Started), [CLAIM]);
 }
+
+/// What one fact asks of the handoff and then of the default sink, in the order the policy asks.
+fn output(handoff: &mut Handoff, fact: &Fact) -> Option<AudioRequest> {
+    handoff.step(&worn_state(), fact);
+    handoff.output(fact)
+}
+
+#[test]
+fn audio_the_other_host_takes_moves_the_default_sink_once_until_a_player_starts() {
+    for taken in [Routing::PeerPlays(true), Routing::YieldAsked(Yield::Taken)] {
+        let mut handoff = shared();
+        let taken = routing(taken);
+        assert_eq!(output(&mut handoff, &taken), Some(AudioRequest::MoveAside));
+        assert_eq!(output(&mut handoff, &Fact::Changed), None);
+        let started = Fact::Playback(Playback::Started);
+        assert_eq!(output(&mut handoff, &started), Some(AudioRequest::MoveBack));
+    }
+}
+
+#[test]
+fn a_request_from_putting_the_pods_on_moves_no_sink() {
+    let asked = routing(Routing::YieldAsked(Yield::Routed));
+    assert_eq!(output(&mut shared(), &asked), None);
+}
+
+#[test]
+fn a_player_from_before_the_link_holds_the_sink_until_it_stops() {
+    let mut handoff = Handoff::default();
+    let facts = [
+        Fact::Playback(Playback::Started),
+        Fact::Link(Signal::Down),
+        Fact::Link(Signal::Up { device: peer() }),
+        hosts(&[peer()]),
+        sink_in(true, SinkState::Running),
+        routing(Routing::PeerPlays(true)),
+    ];
+    for fact in &facts {
+        assert_ne!(output(&mut handoff, fact), Some(AudioRequest::MoveAside));
+    }
+    let stopped = Fact::Playback(Playback::Stopped);
+    assert_eq!(
+        output(&mut handoff, &stopped),
+        Some(AudioRequest::MoveAside)
+    );
+}
+
+#[test]
+fn a_host_that_plays_before_the_sink_is_read_moves_it_at_the_read() {
+    let mut handoff = Handoff::default();
+    let plays = routing(Routing::PeerPlays(true));
+    assert_eq!(output(&mut handoff, &plays), None);
+    assert_eq!(output(&mut handoff, &hosts(&[peer()])), None);
+    let read = sink_in(true, SinkState::Suspended);
+    assert_eq!(output(&mut handoff, &read), Some(AudioRequest::MoveAside));
+}

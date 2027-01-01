@@ -27,9 +27,11 @@ impl VolumeWrite {
         let (target, stamp) = match request {
             AudioRequest::SetVolume(percent, stamp) => (Target::Lower(percent), stamp),
             AudioRequest::RestoreVolume(_, stamp) => (Target::Restore, stamp),
-            AudioRequest::Follow(_) | AudioRequest::Restore(_) | AudioRequest::CancelRestore => {
-                return None;
-            }
+            AudioRequest::Follow(_)
+            | AudioRequest::Restore(_)
+            | AudioRequest::CancelRestore
+            | AudioRequest::MoveAside
+            | AudioRequest::MoveBack => return None,
         };
         Some(Self {
             target,

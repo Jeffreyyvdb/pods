@@ -1,5 +1,6 @@
 //! Reads the followed device's sink, capture clients and card profile, applies sink requests and selects the default source.
 
+mod aside;
 mod streams;
 mod volume;
 mod wire;
@@ -28,6 +29,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::link::{Input, STOP_WAIT_MS};
 use super::log;
+pub(super) use aside::{Aside, FILE_NAME as ASIDE_FILE};
+use aside::{Move, Outputs};
 use volume::{Observed, VolumeWrite, Volumes};
 use wire::protocol::{
     AuthParams, Command, CommandTag, Prop, Props, PulseError, SubscriptionMask, SuspendParams,
@@ -99,6 +102,7 @@ pub(super) async fn run(
     runtime_dir: PathBuf,
     state: watch::Receiver<State>,
     card_id: watch::Sender<Option<CardId>>,
+    mut aside: Aside,
 ) {
     let socket = runtime_dir.join(SOCKET);
     let mut followed = None;
@@ -110,8 +114,11 @@ pub(super) async fn run(
                 let mut session =
                     Follower::new(&inputs, &mut requests, device, state.clone(), &card_id);
                 session.volume.saved = saved;
+                session.aside = aside;
+                session.aside.connected();
                 let Left::Request(request) = session.follow(&socket).await;
                 saved = session.volume.saved;
+                aside = session.aside;
                 request
             }
         };
@@ -130,7 +137,9 @@ pub(super) async fn run(
             Some(
                 AudioRequest::CancelRestore
                 | AudioRequest::SetVolume(..)
-                | AudioRequest::RestoreVolume(..),
+                | AudioRequest::RestoreVolume(..)
+                | AudioRequest::MoveAside
+                | AudioRequest::MoveBack,
             ) => {}
             None => return,
         }
@@ -230,6 +239,7 @@ struct Requests<'a> {
     queue: &'a mut mpsc::Receiver<AudioRequest>,
     restore: Restore,
     volume: Option<VolumeWrite>,
+    moving: Option<Move>,
 }
 
 impl Requests<'_> {
@@ -248,9 +258,21 @@ impl Requests<'_> {
                     self.volume = VolumeWrite::queued(request);
                     return Poll::Pending;
                 }
+                Poll::Ready(Some(request @ (AudioRequest::MoveAside | AudioRequest::MoveBack))) => {
+                    self.moving = Move::queued(request);
+                }
                 Poll::Ready(request) => return Poll::Ready(request),
                 Poll::Pending => return Poll::Pending,
             }
+        }
+    }
+
+    /// What a request that ended the wait needs read again.
+    fn refresh(&self, stale: SubscriptionMask) -> SubscriptionMask {
+        if self.volume.is_some() && !matches!(self.restore, Restore::Asked(_)) {
+            stale | VOLUME_REFRESH
+        } else {
+            EVENTS
         }
     }
 
@@ -269,14 +291,17 @@ impl Requests<'_> {
         .await
     }
 
-    /// As `watched` for a wait that holds nothing, which a pending write ends with `None`.
+    /// As `watched` for a wait that holds nothing, which a pending write or move ends with `None`.
     async fn waited<T>(&mut self, work: impl Future<Output = T>) -> Result<Option<T>, Left> {
         let mut work = pin!(work);
         poll_fn(|context| {
             if let Poll::Ready(request) = self.poll_next(context) {
                 return Poll::Ready(Err(Left::Request(request)));
             }
-            if self.volume.is_some() || matches!(self.restore, Restore::Asked(_)) {
+            if self.volume.is_some()
+                || self.moving.is_some()
+                || matches!(self.restore, Restore::Asked(_))
+            {
                 return Poll::Ready(Ok(None));
             }
             work.as_mut().poll(context).map(|done| Ok(Some(done)))
@@ -297,6 +322,7 @@ struct Follower<'a> {
     card_id: &'a watch::Sender<Option<CardId>>,
     told: Told,
     volume: Volumes,
+    aside: Aside,
     /// Attempts failed since the server was last read, which picks the step of the ladder.
     misses: usize,
     up: bool,
@@ -324,6 +350,7 @@ impl<'a> Follower<'a> {
                 queue,
                 restore: Restore::Clear,
                 volume: None,
+                moving: None,
             },
             device,
             prefix: sink_prefix(device).into_bytes(),
@@ -331,6 +358,7 @@ impl<'a> Follower<'a> {
             card_id,
             told: Told::Nothing,
             volume: Volumes::default(),
+            aside: Aside::default(),
             misses: 0,
             up: false,
             suspended: false,
@@ -361,6 +389,7 @@ impl<'a> Follower<'a> {
                     self.told = Told::Nothing;
                     self.volume.reset_stamp();
                     default_source_attempted = false;
+                    self.aside.connected();
                 }
                 Left::Request(_) => return left,
             }
@@ -387,6 +416,7 @@ impl<'a> Follower<'a> {
         loop {
             // The policy chooses any recovery write after it hears the next sink reading.
             self.requests.volume = None;
+            self.take_move();
             if let Restore::Asked(id) = self.requests.restore {
                 if self.suspended {
                     self.requests.restore = Restore::Resuming(id);
@@ -417,6 +447,7 @@ impl<'a> Follower<'a> {
         let mut read = false;
         let mut default_sink = None;
         let mut sink: Option<SinkFact> = None;
+        let mut outputs = Outputs::default();
 
         let mut capture = streams::CaptureList::new(default_source_attempted);
         loop {
@@ -426,16 +457,11 @@ impl<'a> Follower<'a> {
             } else {
                 self.requests.waited(future::ready(Ok(stale))).await?
             };
-            let refresh = change.transpose()?.unwrap_or_else(|| {
-                if self.requests.volume.is_some()
-                    && !matches!(self.requests.restore, Restore::Asked(_))
-                {
-                    stale | VOLUME_REFRESH
-                } else {
-                    EVENTS
-                }
-            });
+            let refresh = change
+                .transpose()?
+                .unwrap_or_else(|| self.requests.refresh(stale));
             stale = SubscriptionMask::empty();
+            self.take_move();
             if refresh.contains(SubscriptionMask::SERVER) {
                 let default = connection.call(&Command::GetServerInfo, &mut stale, |body| {
                     Ok(wire::default_sink(body)?.map(<[u8]>::to_vec))
@@ -445,9 +471,12 @@ impl<'a> Follower<'a> {
             let mut observed = Observed::Unchanged;
             if refresh.intersects(SubscriptionMask::SERVER | SubscriptionMask::SINK) {
                 let listed = connection.call(&Command::GetSinkInfoList, &mut stale, |body| {
-                    volume::device_sink(body, &self.prefix, default_sink.as_deref())
+                    let default = default_sink.as_deref();
+                    let device = volume::device_sink(body, &self.prefix, default)?;
+                    Ok((device, Outputs::listed(body, &self.prefix, default)?))
                 });
-                let listed = self.requests.watched(listed).await?;
+                let (listed, listed_outputs) = self.requests.watched(listed).await?;
+                outputs = listed_outputs;
                 if sink.is_some_and(|last| Some(last.index) != listed.map(|next| next.fact.index)) {
                     self.volume.reset_stamp();
                 }
@@ -501,6 +530,8 @@ impl<'a> Follower<'a> {
                 self.told = Told::Sink(sink.map(unstamped));
                 self.tell(AudioFact::Sink(sink)).await;
             }
+            self.move_output(&mut connection, &outputs, &mut stale)
+                .await?;
             // Lift a block only after the current want and sink are known.
             if !headset {
                 self.tell_headset(false).await;
@@ -509,6 +540,11 @@ impl<'a> Follower<'a> {
             self.refresh_recorders(&mut connection, refresh, &mut stale, &mut capture, sink)
                 .await?;
         }
+    }
+
+    /// The newest move wins over one still waiting.
+    fn take_move(&mut self) {
+        self.aside.wanted = self.requests.moving.take().or(self.aside.wanted);
     }
 
     fn publish_card_id(&self, device_id: Option<u32>) {

@@ -82,6 +82,7 @@ pub(crate) enum CommandTag {
     GetSourceOutputInfoList = 32,
     Subscribe = 35,
     SetSinkVolume = 36,
+    SetDefaultSink = 44,
     SetDefaultSource = 45,
     SubscribeEvent = 66,
     SuspendSink = 70,
@@ -425,6 +426,7 @@ pub(crate) enum Command {
     GetSourceOutputInfoList,
     Subscribe(SubscriptionMask),
     SetSinkVolume(SetDeviceVolumeParams),
+    SetDefaultSink(CString),
     SetDefaultSource(CString),
     #[cfg(test)]
     SubscribeEvent(SubscriptionEvent),
@@ -452,6 +454,7 @@ impl Command {
             Self::GetSourceOutputInfoList => CommandTag::GetSourceOutputInfoList,
             Self::Subscribe(_) => CommandTag::Subscribe,
             Self::SetSinkVolume(_) => CommandTag::SetSinkVolume,
+            Self::SetDefaultSink(_) => CommandTag::SetDefaultSink,
             Self::SetDefaultSource(_) => CommandTag::SetDefaultSource,
             #[cfg(test)]
             Self::SubscribeEvent(_) => CommandTag::SubscribeEvent,
@@ -484,7 +487,7 @@ impl Command {
                 tags.device(params.device_index, params.device_name.as_deref());
                 tags.channels(&params.volume);
             }
-            Self::SetDefaultSource(name) => tags.string(Some(name)),
+            Self::SetDefaultSink(name) | Self::SetDefaultSource(name) => tags.string(Some(name)),
             Self::SuspendSink(params) => {
                 tags.device(params.device_index, params.device_name.as_deref());
                 tags.boolean(params.suspend);

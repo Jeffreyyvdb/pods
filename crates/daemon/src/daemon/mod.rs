@@ -88,6 +88,7 @@ struct Startup {
     stored: Vec<SavedKeys>,
     case_file: PathBuf,
     case: Option<CaseMemory>,
+    aside: audio::Aside,
 }
 
 /// Claims the daemon lock, then loads startup settings and keys off the async runtime.
@@ -96,12 +97,14 @@ async fn claim_and_load(paths: &Paths) -> Result<(File, Startup), ExitCode> {
     let settings = paths.state_file.with_file_name(prefs::FILE_NAME);
     let keys_file = paths.state_file.with_file_name(keys::FILE_NAME);
     let case_file = paths.state_file.with_file_name(case_file::FILE_NAME);
+    let aside_file = paths.state_file.with_file_name(audio::ASIDE_FILE);
     let old_conf = paths.old_conf.clone();
     let startup = spawn_blocking(move || {
         let legacy = legacy_conf::LegacyConf::new(old_conf.as_deref());
         let loaded = prefs::load(&settings, &legacy);
         let stored = keys::load(&keys_file, &legacy);
         let case = case_file::load(&case_file);
+        let aside = audio::Aside::load(aside_file);
         Startup {
             settings,
             loaded,
@@ -109,6 +112,7 @@ async fn claim_and_load(paths: &Paths) -> Result<(File, Startup), ExitCode> {
             stored,
             case_file,
             case,
+            aside,
         }
     })
     .await
@@ -142,9 +146,9 @@ async fn serve(paths: Paths) -> ExitCode {
     let (audio_requests, audio_queue) = audio::queue();
     let (media_requests, media_queue) = media::queue();
     let tap = mic::Tap::new();
-    let (card_id, cards) = watch::channel(None);
+    let (card, cards) = watch::channel(None);
     let (keepalive_tx, keepalive_rx) = watch::channel(None);
-    let runtime_dir = paths.runtime_dir;
+    let (runtime_dir, aside) = (paths.runtime_dir, startup.aside);
     let (source, mic_requests, mic_reader) = mic::start(
         link.clone(),
         runtime_dir.clone(),
@@ -153,7 +157,7 @@ async fn serve(paths: Paths) -> ExitCode {
         keepalive_rx,
     );
     let state = hub.subscribe();
-    let audio = audio::run(link.clone(), audio_queue, runtime_dir, state, card_id);
+    let audio = audio::run(link.clone(), audio_queue, runtime_dir, state, card, aside);
     let adapter = tokio::spawn(audio);
     let (keys, pairs) = keys::queue();
     let (monitor, monitor_wanted) = watch::channel(false);
