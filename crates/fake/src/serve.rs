@@ -489,8 +489,14 @@ impl Shared {
         let mut buffer = vec![0; RECV_BUFFER_LEN];
         let mut sent: usize = 0;
         loop {
-            if !self.send_queued(id, side, channel, &mut sent)? {
-                return Ok(());
+            match self.send_queued(id, side, channel, &mut sent) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(error) if host_gone(error) => {
+                    self.drain(id, side, channel, &mut buffer);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
             }
             if model::closes(side.fault(), sent) {
                 return Ok(());
@@ -508,14 +514,48 @@ impl Shared {
                 Ok(Received::Truncated { .. }) => RECV_BUFFER_LEN,
                 Ok(Received::TimedOut) => continue,
                 Ok(Received::Closed) => return Ok(()),
-                Err(error) if host_gone(error) => return Ok(()),
+                Err(error) if host_gone(error) => {
+                    self.drain(id, side, channel, &mut buffer);
+                    return Ok(());
+                }
                 Err(error) => return Err(error),
             };
             self.on_host(id, side, buffer.get(..len).unwrap_or_default());
         }
     }
 
-    /// Queues what the uplink or the dictation service has due on channel `id`, then sends what the channel has queued until the socket is full; `false` once the channel is to end.
+    /// Hears what a closed host sent before it went, ahead of the close stamp, until a pause or hang up; the reset its close left is reported once.
+    fn drain(&self, id: usize, side: Side, channel: &Channel, buffer: &mut [u8]) {
+        self.drain_with(id, side, channel, buffer, || {});
+    }
+
+    /// `drain`, running `after_packet` after each packet heard, so a test can pause or hang up between two.
+    fn drain_with(
+        &self,
+        id: usize,
+        side: Side,
+        channel: &Channel,
+        buffer: &mut [u8],
+        mut after_packet: impl FnMut(),
+    ) {
+        let mut reset_seen = false;
+        // A closed host adds nothing, so `Closed` ends this; the bound only stops a kernel that never says it.
+        for _ in 0..HEARD_LIMIT {
+            if !self.listening(id) {
+                return;
+            }
+            let len = match channel.try_recv(buffer) {
+                Ok(Received::Sdu(len)) => len,
+                Ok(Received::Truncated { .. }) => buffer.len(),
+                Err(error) if host_gone(error) && !mem::replace(&mut reset_seen, true) => continue,
+                Ok(Received::TimedOut | Received::Closed) | Err(_) => return,
+            };
+            self.on_host(id, side, buffer.get(..len).unwrap_or_default());
+            after_packet();
+        }
+    }
+
+    /// Queues what the uplink or the dictation service has due on channel `id`, then sends what the channel has queued until the socket is full; `false` once the channel is to end, an error once a send fails, the host's close included.
     fn send_queued(
         &self,
         id: usize,
@@ -550,7 +590,6 @@ impl Shared {
                     *sent = sent.saturating_add(1);
                 }
                 Err(ChannelError::Send(Errno::AGAIN)) => break,
-                Err(error) if host_gone(error) => return Ok(false),
                 Err(error) => return Err(error),
             }
         }
@@ -572,6 +611,14 @@ impl Shared {
             .lines
             .iter()
             .any(|line| line.id == id && line.deaf)
+    }
+
+    /// Whether channel `id` is still open, not hung up and not deaf.
+    fn listening(&self, id: usize) -> bool {
+        self.lock()
+            .lines
+            .iter()
+            .any(|line| line.id == id && !line.hang_up && !line.deaf)
     }
 
     fn on_host(&self, id: usize, side: Side, sdu: &[u8]) {
