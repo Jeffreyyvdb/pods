@@ -73,10 +73,19 @@ pub(crate) fn rig_with_audio(
     models: &[&str],
     state: SinkState,
 ) -> (Rig, Device, Rc<FakeAudio>) {
+    rig_with_audio_profile(preference, models, state, Profile::default())
+}
+
+pub(crate) fn rig_with_audio_profile(
+    preference: &str,
+    models: &[&str],
+    state: SinkState,
+    profile: Profile,
+) -> (Rig, Device, Rc<FakeAudio>) {
     let mut rig = Rig::new();
     keep_settings(rig.session(), preference, models);
     let audio = rig.start_audio();
-    let device = rig.add_pods(Profile::default());
+    let device = rig.add_pods(profile);
     let sink = sink_named(device.address);
     audio.add_sink(&sink, PERCENT);
     audio.set_default_sink(&sink);

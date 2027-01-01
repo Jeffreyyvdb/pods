@@ -259,6 +259,14 @@ for path in packaging/ci/user-unit-start.sh tests/user-unit-start.sh; do
     expect_output rust=false
 done
 
+printf '%s\n' 'Testing a change to .config/nextest.toml starts sanitize'
+head=$(commit_change nextest-config .config/nextest.toml)
+run_filter pull_request "$base" "$head"
+[[ $status -eq 0 ]] || { cat step.log >&2; fail 'the step failed for .config/nextest.toml'; }
+expect_output pw_sanitize=true
+expect_output rust=true
+expect_output slow=true
+
 printf '%s\n' 'Testing a push, which runs every check'
 run_filter push '' ''
 [[ $status -eq 0 ]] || { cat step.log >&2; fail 'the step failed for a push'; }

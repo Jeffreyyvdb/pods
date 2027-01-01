@@ -34,9 +34,11 @@ mod tests {
         AAP_UUID, Call, DEVICE_INTERFACE, DeviceMethod, DevicePath, FakeBluez,
     };
     use super::support::bus::{Listener, in_time, start_bus};
+    use super::support::relay::Fault;
     use super::support::rig::{
         DIAL_WAIT, REAL_TIME_SLACK, Rig, SIGNAL_SLACK, connected, test_address,
     };
+    use super::support::sleep::WATCHING;
     use super::support::{HANG_LIMIT, Session, pause, wait_for, wait_within};
 
     /// `test_address(1)` as BlueZ writes it.
@@ -529,6 +531,39 @@ mod tests {
             "the dial came {after:?} after the start, before the retry of {SYSTEM_BUS_RETRY:?}"
         );
         rig.finish();
+    }
+
+    /// Puts `fault` on the signal that says the pods connected, then checks that the daemon heard it on the connection it had.
+    fn system_bus_outlives(fault: Fault) {
+        let mut rig = Rig::new();
+        let device = rig.add_pods(Profile::default());
+        rig.relay_system_bus();
+        rig.start();
+        rig.wait_disconnect_answers("not_connected");
+        // The sleep watcher's own connection is quiet from here, so the next message goes to the BlueZ watcher.
+        rig.wait_logged(WATCHING);
+        let sweeps = rig.bluez().sweeps().len();
+        rig.system_relay().inject(fault);
+        rig.link_up(&device);
+        rig.system_relay().wait_injected();
+        up(&rig);
+        // A new connection starts with a sweep, so none means the daemon read the signal and kept its connection.
+        assert_eq!(
+            rig.bluez().sweeps().len(),
+            sweeps,
+            "the system bus was dialled again"
+        );
+        rig.finish();
+    }
+
+    #[test]
+    fn a_bluez_signal_with_an_unknown_header_field_keeps_the_system_bus() {
+        system_bus_outlives(Fault::UnknownField);
+    }
+
+    #[test]
+    fn an_invalid_message_before_a_bluez_signal_keeps_the_system_bus() {
+        system_bus_outlives(Fault::ZeroSerialAhead);
     }
 
     #[test]

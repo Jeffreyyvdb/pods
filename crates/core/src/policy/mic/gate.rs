@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use pods_proto::model::Model;
+
 use super::Word;
 
 /// So two dictations a minute apart share one start.
@@ -11,6 +13,26 @@ pub const BUD_GRACE_MS: u64 = 4000;
 
 pub const STOP_WAITS_LINE: &str = "mic: stop waits for playback";
 pub const STOP_OWED_PLAYING_LINE: &str = "mic: stop owed, the sink is playing";
+
+pub(super) struct Gate {
+    pub(super) worn: bool,
+    /// The followed sink is known to be suspended or absent.
+    pub(super) quiet: bool,
+    pub(super) over_playback: bool,
+}
+
+impl Gate {
+    fn next(&self) -> Next {
+        open(self.worn, self.quiet)
+            .or(self.over_playback.then_some(Word::Playback))
+            .map_or(Next::Hold(Hold::Waiting { unworn: None }), Next::Stop)
+    }
+}
+
+/// Both AirPods 5 variants degrade A2DP while the uplink runs.
+pub(super) fn stops_over_playback(model: Model) -> bool {
+    matches!(model, Model::AirPods5 | Model::AirPods5WirelessCase)
+}
 
 /// Why a running uplink is still running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,38 +59,37 @@ pub(super) enum Next {
 }
 
 impl Hold {
-    /// `quiet` is a followed sink known to be suspended or absent.
-    pub(super) fn follow(self, wanted: bool, worn: bool, quiet: bool, now: Duration) -> Next {
+    pub(super) fn follow(self, wanted: bool, gate: &Gate, now: Duration) -> Next {
         if wanted {
             return Next::Hold(Self::Wanted);
         }
         let hold = match self {
-            Self::Late => return gate(worn, quiet),
+            Self::Late => return gate.next(),
             Self::Wanted => Self::Lingering {
                 since: now,
-                unworn: (!worn).then_some(now),
+                unworn: (!gate.worn).then_some(now),
             },
             Self::Lingering { since, unworn } => Self::Lingering {
                 since,
-                unworn: left(worn, unworn, now),
+                unworn: left(gate.worn, unworn, now),
             },
-            Self::Waiting { .. } if quiet => return Next::Stop(Word::Quiet),
+            Self::Waiting { .. } if gate.quiet => return Next::Stop(Word::Quiet),
             Self::Waiting { unworn } => Self::Waiting {
-                unworn: left(worn, unworn, now),
+                unworn: left(gate.worn, unworn, now),
             },
         };
         if hold.deadline().is_some_and(|deadline| now < deadline) {
             Next::Hold(hold)
         } else {
-            gate(worn, quiet)
+            gate.next()
         }
     }
 
     /// A STOP owed with no linger, as `off` owes it; a waiting STOP's bud grace applies while the sink runs.
-    pub(super) fn owed(self, worn: bool, quiet: bool, now: Duration) -> Next {
+    pub(super) fn owed(self, gate: &Gate, now: Duration) -> Next {
         match self {
-            Self::Waiting { .. } => self.follow(false, worn, quiet, now),
-            Self::Wanted | Self::Late | Self::Lingering { .. } => gate(worn, quiet),
+            Self::Waiting { .. } => self.follow(false, gate, now),
+            Self::Wanted | Self::Late | Self::Lingering { .. } => gate.next(),
         }
     }
 
@@ -83,11 +104,6 @@ impl Hold {
             Self::Waiting { unworn } => unworn.map(grace),
         }
     }
-}
-
-/// A due STOP goes out with no bud worn or with the sink quiet, and waits otherwise.
-fn gate(worn: bool, quiet: bool) -> Next {
-    open(worn, quiet).map_or(Next::Hold(Hold::Waiting { unworn: None }), Next::Stop)
 }
 
 /// The word a due STOP goes out under; none while a worn bud's sink is not quiet.
@@ -115,11 +131,14 @@ mod tests {
         let left = Duration::from_secs(1);
         let now = left.saturating_add(Duration::from_millis(BUD_GRACE_MS / 2));
         let hold = Hold::Waiting { unworn: Some(left) };
-        assert_eq!(hold.owed(false, false, now), Next::Hold(hold));
-        assert_eq!(hold.owed(false, true, now), Next::Stop(Word::Quiet));
-        assert_eq!(
-            hold.follow(false, false, true, now),
-            Next::Stop(Word::Quiet)
-        );
+        let mut gate = Gate {
+            worn: false,
+            quiet: false,
+            over_playback: false,
+        };
+        assert_eq!(hold.owed(&gate, now), Next::Hold(hold));
+        gate.quiet = true;
+        assert_eq!(hold.owed(&gate, now), Next::Stop(Word::Quiet));
+        assert_eq!(hold.follow(false, &gate, now), Next::Stop(Word::Quiet));
     }
 }

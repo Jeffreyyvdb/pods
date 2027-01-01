@@ -1,6 +1,244 @@
 //! The linger and the gate: when a due STOP goes out, and whether a restore follows it.
 
+use pods_proto::model::Model;
+
 use super::*;
+
+fn linked_model(column: Column, number: &str) -> State {
+    let mut state = State {
+        model: Model::from_number(number),
+        model_number: number.to_owned(),
+        ..linked(column)
+    };
+    state.mic_models.confirm(number);
+    state
+}
+
+fn due_stops_over_playback(number: &str) {
+    let cases = [
+        (
+            "linger",
+            Column::Auto,
+            phase(Kind::Lingering),
+            Fact::Tick,
+            SENT.saturating_add(LATER),
+        ),
+        (
+            "off",
+            Column::Off,
+            phase(Kind::Running),
+            Fact::Changed,
+            SENT,
+        ),
+        (
+            "late START",
+            Column::Auto,
+            Phase::Stopped(Stopped::after_start(None, SENT)),
+            Fact::Link(Signal::Uplink(UplinkState::Running)),
+            SENT.saturating_add(Duration::from_millis(START_ANSWER_MS)),
+        ),
+        (
+            "waiting",
+            Column::Auto,
+            phase(Kind::Waiting),
+            Fact::Changed,
+            SENT,
+        ),
+    ];
+    for (case, column, phase, fact, at) in cases {
+        let state = linked_model(column, number);
+        let mut mic = mic(phase);
+        mic.observe_uplink(
+            &state,
+            &sink_in(true, SinkState::Running),
+            SENT,
+            &mut Vec::new(),
+        );
+        let effects = mic.step(&state, &fact, at);
+        assert_eq!(requests(&effects), STOP, "{number} {case}: {effects:?}");
+        assert_eq!(lines(&effects), [STOP_PLAYBACK_LINE], "{number} {case}");
+        assert_eq!(restore_ids(&effects), [], "{number} {case}");
+
+        let stopped = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+        let timeout = at.saturating_add(Duration::from_millis(STOP_ANSWER_MS));
+        for (fact, at) in [(stopped, at.saturating_add(SOON)), (Fact::Tick, timeout)] {
+            let mut stopping = mic;
+            let effects = stopping.step(&state, &fact, at);
+            assert_eq!(
+                restore_ids(&effects),
+                [RestoreId(0)],
+                "{number} {case} {fact:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn airpods_5_stops_over_playback() {
+    due_stops_over_playback("A3531");
+}
+
+#[test]
+fn airpods_5_wireless_case_stops_over_playback() {
+    due_stops_over_playback("A3440");
+}
+
+#[test]
+fn airpods_5_stops_quietly_when_the_sink_is_suspended_or_absent() {
+    let state = linked_model(Column::Off, "A3531");
+    for quiet in [
+        sink_in(true, SinkState::Suspended),
+        Fact::Audio(AudioFact::Sink(None)),
+    ] {
+        let mut mic = mic(phase(Kind::Running));
+        let effects = mic.step(&state, &quiet, SENT);
+        assert_eq!(requests(&effects), STOP);
+        assert_eq!(lines(&effects), [STOP_QUIET_LINE]);
+        let stopped = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+        assert_eq!(restore_ids(&mic.step(&state, &stopped, SENT)), []);
+    }
+}
+
+#[test]
+fn airpods_5_stops_with_a_restore_after_the_bud_grace() {
+    let mut state = linked_model(Column::AlwaysKnown, "A3531");
+    for sink in [SinkState::Running, SinkState::Suspended] {
+        let mut mic = mic(phase(Kind::Running));
+        state.ear = EarReport::from_in_ear(true, true);
+        assert_eq!(
+            requests(&mic.step(&state, &sink_in(true, sink), SENT)),
+            NOTHING
+        );
+        state.ear = EarReport::default();
+        let left = SENT.saturating_add(SOON);
+        assert_eq!(requests(&mic.step(&state, &Fact::Changed, left)), NOTHING);
+        let due = left.saturating_add(Duration::from_millis(BUD_GRACE_MS));
+        let early = due.saturating_sub(Duration::from_millis(1));
+        assert_eq!(requests(&mic.step(&state, &Fact::Tick, early)), NOTHING);
+        let effects = mic.step(&state, &Fact::Tick, due);
+        assert_eq!(requests(&effects), STOP);
+        assert_eq!(lines(&effects), [STOP_NOT_WORN_LINE]);
+        let stopped = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+        assert_eq!(
+            restore_ids(&mic.step(&state, &stopped, due)),
+            [RestoreId(0)]
+        );
+    }
+}
+
+#[test]
+fn airpods_5_sleep_holds_even_a_due_stop_over_playback() {
+    let state = linked_model(Column::Auto, "A3531");
+    let mut mic = mic(phase(Kind::Lingering));
+    mic.step(&state, &sink_in(true, SinkState::Running), SENT);
+    let due = SENT.saturating_add(LATER);
+    let sleep = Fact::Sleep(SleepEdge::Sleeping);
+    assert_eq!(requests(&mic.step(&state, &sleep, due)), NOTHING);
+    assert_eq!(requests(&mic.step(&state, &Fact::Tick, due)), NOTHING);
+    let wake = Fact::Sleep(SleepEdge::Woke);
+    let effects = mic.step(&state, &wake, due);
+    assert_eq!(requests(&effects), STOP);
+    assert_eq!(lines(&effects), [STOP_PLAYBACK_LINE]);
+}
+
+#[test]
+fn airpods_5_quiet_sink_releases_a_stop_waiting_since_the_sleep() {
+    let due = SENT.saturating_add(LATER);
+    for number in ["A3531", "A3440"] {
+        for column in [Column::Auto, Column::Off] {
+            let awake = linked_model(Column::Auto, number);
+            let mut mic = mic(phase(Kind::Lingering));
+            mic.step(&awake, &sink_in(true, SinkState::Running), SENT);
+            mic.step(&awake, &Fact::Sleep(SleepEdge::Sleeping), SENT);
+            let mut state = linked_model(column, number);
+            mic.step(&state, &Fact::Changed, due);
+            assert_eq!(kind(mic.phase), Kind::Waiting, "{number} {column:?}");
+            state.ear = EarReport::default();
+            let effects = mic.step(&state, &Fact::Sleep(SleepEdge::Woke), due);
+            assert_eq!(requests(&effects), NOTHING, "{number} {column:?}");
+            let during_grace = due.saturating_add(SOON);
+            let effects = mic.step(&state, &sink_in(true, SinkState::Suspended), during_grace);
+            assert_eq!(requests(&effects), STOP, "{number} {column:?}");
+            assert_eq!(lines(&effects), [STOP_QUIET_LINE], "{number} {column:?}");
+            let stopped = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+            let effects = mic.step(&state, &stopped, during_grace);
+            assert_eq!(restore_ids(&effects), [], "{number} {column:?}");
+        }
+    }
+}
+
+#[test]
+fn airpods_5_headset_profile_blocks_stop_and_restore() {
+    let state = State {
+        audio_server: AudioServer::Up,
+        ..linked_model(Column::Off, "A3531")
+    };
+    let mut mic = mic(phase(Kind::Running));
+    let blocked = Fact::Audio(AudioFact::Headset(true));
+    let cleared = Fact::Audio(AudioFact::Headset(false));
+    assert_eq!(requests(&mic.step(&state, &blocked, SENT)), NOTHING);
+    let playing = sink_in(true, SinkState::Running);
+    let effects = mic.step(&state, &playing, SENT);
+    assert_eq!(requests(&effects), NOTHING);
+    assert_eq!(restore_ids(&effects), []);
+    let effects = mic.step(&state, &cleared, SENT);
+    assert_eq!(requests(&effects), STOP);
+    assert_eq!(lines(&effects), [STOP_PLAYBACK_LINE]);
+    mic.step(&state, &blocked, SENT);
+    let stopped = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+    assert_eq!(restore_ids(&mic.step(&state, &stopped, SENT)), []);
+}
+
+#[test]
+fn airpods_5_owes_stop_until_the_stall_retry_window_ends() {
+    let state = linked_model(Column::Off, "A3531");
+    let retry = watch().retry(Try::FIRST.next().unwrap(), SENT);
+    let mut mic = mic(Phase::Running(Hold::Wanted, retry));
+    let effects = mic.step(&state, &sink_in(true, SinkState::Running), SENT);
+    assert_eq!(requests(&effects), NOTHING);
+    assert_eq!(lines(&effects), [STOP_OWED_LINE]);
+    let due = SENT.saturating_add(Duration::from_millis(UPLINK_STALL_MS));
+    let effects = mic.step(&state, &Fact::Tick, due);
+    assert_eq!(requests(&effects), STOP);
+    assert_eq!(lines(&effects), [STOP_PLAYBACK_LINE]);
+}
+
+#[test]
+fn airpods_5_stops_and_requests_a_restore_with_the_audio_server_down() {
+    let mut state = linked_model(Column::AlwaysKnown, "A3531");
+    let mut mic = mic(phase(Kind::Running));
+    mic.step(&state, &sink_in(true, SinkState::Suspended), SENT);
+    state.microphone.set_preference(MicPref::Off);
+    state.audio_server = AudioServer::Down;
+    let effects = mic.step(&state, &Fact::Audio(AudioFact::Down), SENT);
+    assert_eq!(requests(&effects), STOP);
+    assert_eq!(lines(&effects), [STOP_PLAYBACK_LINE]);
+    let stopped = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+    assert_eq!(
+        restore_ids(&mic.step(&state, &stopped, SENT)),
+        [RestoreId(0)]
+    );
+}
+
+#[test]
+fn other_models_still_wait_on_running_and_idle_sinks() {
+    for number in ["A3064", "A3055", "A0000"] {
+        for sink in [SinkState::Running, SinkState::Idle] {
+            for (column, line) in [
+                (Column::Auto, STOP_WAITS_LINE),
+                (Column::Off, STOP_OWED_PLAYING_LINE),
+            ] {
+                let state = linked_model(column, number);
+                let mut mic = mic(phase(Kind::Lingering));
+                let due = SENT.saturating_add(LATER);
+                let effects = mic.step(&state, &sink_in(true, sink), due);
+                assert_eq!(requests(&effects), NOTHING, "{number} {sink:?} {column:?}");
+                assert_eq!(lines(&effects), [line], "{number} {sink:?} {column:?}");
+                assert_eq!(kind(mic.phase), Kind::Waiting);
+            }
+        }
+    }
+}
 
 #[test]
 fn off_shows_stopping_until_the_owed_stop_completes() {
