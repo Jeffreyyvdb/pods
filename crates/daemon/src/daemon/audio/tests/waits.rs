@@ -57,6 +57,7 @@ async fn follow_a_silent_server() -> Following {
         dir.path().to_path_buf(),
         state,
         watch::channel(None).0,
+        crate::daemon::audio::Aside::default(),
     ));
     let device = DEVICE.parse().unwrap();
     requests

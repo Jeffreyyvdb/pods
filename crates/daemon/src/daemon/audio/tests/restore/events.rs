@@ -89,6 +89,7 @@ impl AudioServer {
             dir.path().to_path_buf(),
             state,
             watch::channel(None).0,
+            crate::daemon::audio::Aside::default(),
         ));
         let device = DEVICE.parse().unwrap();
         requests

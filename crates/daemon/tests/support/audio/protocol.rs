@@ -89,6 +89,7 @@ pub(crate) fn read_command(payload: &[u8]) -> Result<(u32, Command)> {
                 volume: reader.channel_volume()?,
             })
         }
+        n if n == CommandTag::SetDefaultSink.number() => Command::SetDefaultSink(reader.name()?),
         n if n == CommandTag::SetDefaultSource.number() => {
             Command::SetDefaultSource(reader.name()?)
         }

@@ -38,7 +38,7 @@ mod asked;
 use asked::asked;
 
 /// The commands the fake answers; any other is refused with `PulseError::Command`.
-const UNDERSTOOD: [CommandTag; 15] = [
+const UNDERSTOOD: [CommandTag; 16] = [
     CommandTag::Auth,
     CommandTag::SetClientName,
     CommandTag::GetClientInfoList,
@@ -51,6 +51,7 @@ const UNDERSTOOD: [CommandTag; 15] = [
     CommandTag::GetCardInfoList,
     CommandTag::SetCardProfile,
     CommandTag::GetSourceInfoList,
+    CommandTag::SetDefaultSink,
     CommandTag::SetDefaultSource,
     CommandTag::GetSourceOutputInfoList,
     CommandTag::SuspendSink,
@@ -326,6 +327,14 @@ impl State {
         }
     }
 
+    pub(super) fn default_sink(&self) -> Option<&str> {
+        let sink = self
+            .sinks
+            .iter()
+            .find(|sink| Some(sink.index) == self.default)?;
+        sink.name.to_str().ok()
+    }
+
     pub(super) fn set_default_sink(&mut self, name: &str) {
         let index = self.sinks[self.named(name)].index;
         if self.default != Some(index) {
@@ -535,6 +544,16 @@ impl State {
             .push(thread::spawn(move || serve(&shared, id, stream)));
     }
 
+    /// The ack goes out before the change event, as for a volume.
+    fn write_default_sink(&mut self, id: u32, seq: u32, name: &CStr) {
+        if self.position(name).is_none() {
+            self.send(id, wire::error(seq, PulseError::NoEntity));
+            return;
+        }
+        self.send(id, wire::ack(seq));
+        self.set_default_sink(&name.to_string_lossy());
+    }
+
     /// An ack, or `PulseError::NoEntity` once the test asked for refusals.
     fn default_source(&self, seq: u32) -> Vec<u8> {
         if self.refuse_default_source {
@@ -624,6 +643,10 @@ impl State {
                 return Ok(());
             }
             Command::GetSourceInfoList => wire::reply(seq, &self.capture.sources(), version),
+            Command::SetDefaultSink(name) => {
+                self.write_default_sink(id, seq, &name);
+                return Ok(());
+            }
             Command::SetDefaultSource(_) => self.default_source(seq),
             Command::GetSourceOutputInfoList => {
                 wire::reply(seq, &self.capture.recorders(), version)

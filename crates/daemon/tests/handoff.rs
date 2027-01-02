@@ -20,7 +20,8 @@ mod tests {
         hosts_of, hosts_with_state, routed_request, source_of, yield_request,
     };
 
-    use super::support::audio::{FakeAudio, PERCENT};
+    use super::support::audio::wire::sink_named;
+    use super::support::audio::{Asked as Served, FakeAudio, PERCENT};
     use super::support::bluez::ADAPTER_ADDRESS as OWN;
     use super::support::players::{Asked, CALL_TIMEOUT, Playback};
     use super::support::rig::{Device, REAL_TIME_SLACK, Rig, connected};
@@ -29,6 +30,8 @@ mod tests {
     const PEER: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0xbb];
     const MEDIA: u8 = 0x02;
     const NO_AUDIO: u8 = 0x00;
+    const SPEAKERS: &str = "alsa_output.speakers";
+    const DESK: &str = "alsa_output.desk";
 
     fn claim() -> Vec<u8> {
         ControlCommand::own_audio(true).encode()
@@ -238,6 +241,110 @@ mod tests {
         audio.hold_replies(false);
         heard(&device, &claim(), 1);
         player.leave();
+        rig.finish();
+    }
+
+    /// As `shared`, with speakers to play on beside the pods.
+    fn shared_with_speakers() -> (Rig, Device, Rc<FakeAudio>) {
+        let (rig, device, audio) = shared();
+        audio.add_sink(SPEAKERS, PERCENT);
+        (rig, device, audio)
+    }
+
+    fn default_sinks_set(audio: &FakeAudio) -> usize {
+        let writes = audio.writes();
+        let set = writes
+            .iter()
+            .filter(|asked| matches!(asked, Served::DefaultSink { .. }));
+        set.count()
+    }
+
+    #[test]
+    fn a_host_that_plays_moves_the_default_output_off_the_pods_until_a_player_starts_here() {
+        let (rig, device, audio) = shared_with_speakers();
+        let player = rig.player("one", Playback::Paused);
+        device.pods.send(&source_of(PEER, MEDIA));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        assert_eq!(count(&device, &claim()), 0);
+        player.set(Playback::Playing);
+        audio.wait_default_sink(&sink_named(device.address), HANG_LIMIT);
+        // The stream now on the pods makes this host their source.
+        device.pods.send(&source_of(OWN, MEDIA));
+        heard(&device, &claim(), 1);
+        // The other host can take them back.
+        device.pods.send(&yield_request(PEER));
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn the_default_output_stays_on_the_pods_while_a_player_here_has_yet_to_pause() {
+        let (rig, device, audio) = shared_with_speakers();
+        let player = rig.player("one", Playback::Paused);
+        player.set(Playback::Playing);
+        heard(&device, &claim(), 1);
+        player.hold_asked(true);
+        device.pods.send(&yield_request(PEER));
+        player.wait_asked(Asked::Pause, HANG_LIMIT);
+        pause(REAL_TIME_SLACK);
+        assert_eq!(default_sinks_set(&audio), 0);
+        player.set(Playback::Paused);
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        player.hold_asked(false);
+        player.leave();
+        rig.finish();
+    }
+
+    #[test]
+    fn a_host_that_leaves_gives_the_default_output_back_to_the_pods() {
+        let (rig, device, audio) = shared_with_speakers();
+        device.pods.send(&yield_request(PEER));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        device.pods.send(&hosts_of(&[OWN]));
+        audio.wait_default_sink(&sink_named(device.address), HANG_LIMIT);
+        rig.finish();
+    }
+
+    #[test]
+    fn an_output_chosen_while_the_other_host_plays_is_kept() {
+        let (rig, device, audio) = shared_with_speakers();
+        device.pods.send(&source_of(PEER, MEDIA));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        audio.add_sink(DESK, PERCENT);
+        audio.set_default_sink(DESK);
+        device.pods.send(&hosts_of(&[OWN]));
+        pause(REAL_TIME_SLACK);
+        audio.wait_default_sink(DESK, HANG_LIMIT);
+        assert_eq!(default_sinks_set(&audio), 1);
+        rig.finish();
+    }
+
+    #[test]
+    fn pods_chosen_by_hand_stay_the_output_after_the_other_host_plays_again() {
+        let (rig, device, audio) = shared_with_speakers();
+        device.pods.send(&yield_request(PEER));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        device.pods.send(&yield_request(PEER));
+        pause(REAL_TIME_SLACK);
+        audio.set_default_sink(&sink_named(device.address));
+        pause(REAL_TIME_SLACK);
+        assert_eq!(default_sinks_set(&audio), 1);
+        // The next time the other host plays, the output leaves the pods again.
+        device.pods.send(&yield_request(PEER));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_daemon_started_again_gives_the_default_output_back_to_pods_that_connect() {
+        let (mut rig, device, audio) = shared_with_speakers();
+        device.pods.send(&source_of(PEER, MEDIA));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        rig.stop(HANG_LIMIT);
+        rig.start();
+        audio.wait_default_sink(&sink_named(device.address), HANG_LIMIT);
         rig.finish();
     }
 }

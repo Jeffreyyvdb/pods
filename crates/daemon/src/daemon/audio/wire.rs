@@ -21,8 +21,14 @@ const BEFORE_DEFAULT_SINK: usize = 5;
 /// Description, sample spec, channel map and owner module, between a sink's name and its volume.
 const BEFORE_VOLUME: usize = 4;
 
-/// Monitor name, two latencies, driver, flags, properties and base volume.
-const BEFORE_STATE: usize = 7;
+/// Monitor name, latency, driver and flags, between a sink's monitor and its properties.
+const BEFORE_SINK_PROPERTIES: usize = 4;
+
+/// Requested latency and base volume, between a sink's properties and its state.
+const BEFORE_STATE: usize = 2;
+
+/// How the session manager ranks a sink for the default one.
+const PRIORITY: &[u8] = b"priority.session";
 
 /// Volume steps and card.
 const AFTER_STATE: usize = 2;
@@ -321,6 +327,8 @@ pub(super) struct Sink<'a> {
     pub(super) channels: ChannelVolume,
     pub(super) monitor_index: u32,
     pub(super) state: SinkState,
+    /// 0 when the server names none.
+    pub(super) priority: i32,
 }
 
 /// The sinks of a list reply to its end, the first malformed one ending the walk; sample: one `Tags::sink` after another.
@@ -385,6 +393,11 @@ impl<'a> Tags<'a> {
         let (volume, channels) = self.volume()?;
         self.skip()?;
         let monitor_index = self.u32()?;
+        self.skip_n(BEFORE_SINK_PROPERTIES)?;
+        let priority = self
+            .property(PRIORITY)?
+            .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
+            .unwrap_or_default();
         self.skip_n(BEFORE_STATE)?;
         let state = self.sink_state()?;
         self.skip_n(AFTER_STATE)?;
@@ -401,6 +414,7 @@ impl<'a> Tags<'a> {
             channels,
             monitor_index,
             state,
+            priority,
         })
     }
 }

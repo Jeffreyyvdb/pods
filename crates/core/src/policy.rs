@@ -265,6 +265,7 @@ impl Policy {
         let mic = self.step_mic(state, &fact, now);
         let ducking = self.ducking.step_at(state, &fact, now);
         let handoff = self.handoff.step(state, &fact);
+        let output = self.handoff.output(&fact);
         // A pair that makes room for another was not lost.
         let made_room = self.adverts.making_room();
         let monitor = match &fact {
@@ -347,6 +348,7 @@ impl Policy {
                 handoff::Step::Forget => self.ear.gave_way(),
             }
         }
+        effects.extend(output.map(Effect::Audio));
         // After the fact, so a window that closes with the link up is forgotten in the same step.
         if state.connected {
             self.suspend.relinked();

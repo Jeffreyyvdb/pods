@@ -73,6 +73,9 @@ pub(crate) enum Asked {
         profile: String,
     },
     SourceList,
+    DefaultSink {
+        name: String,
+    },
     DefaultSource {
         name: String,
     },
@@ -104,6 +107,7 @@ impl Asked {
             | Self::RecorderList => true,
             Self::Volume { .. }
             | Self::Profile { .. }
+            | Self::DefaultSink { .. }
             | Self::DefaultSource { .. }
             | Self::Suspend { .. }
             | Self::Unknown { .. } => false,
@@ -193,6 +197,13 @@ impl FakeAudio {
 
     pub(crate) fn set_default_sink(&self, name: &str) {
         self.change(|state| state.set_default_sink(name));
+    }
+
+    pub(crate) fn wait_default_sink(&self, name: &str, within: Duration) {
+        let what = format!("{name} as the default sink");
+        self.wait(&what, within, |state| {
+            (state.default_sink() == Some(name)).then_some(())
+        });
     }
 
     pub(crate) fn announce_client_change(&self) {

@@ -48,6 +48,7 @@ fn a_pending_volume_write_holds_the_queue_end() {
         queue: &mut receiver,
         restore: Restore::Clear,
         volume: None,
+        moving: None,
     };
     let mut context = Context::from_waker(Waker::noop());
     assert_eq!(requests.poll_next(&mut context), Poll::Pending);

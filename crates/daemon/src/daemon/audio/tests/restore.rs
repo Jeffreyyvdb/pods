@@ -141,7 +141,9 @@ fn restore_ids(requests: &[AudioRequest]) -> Vec<RestoreId> {
             AudioRequest::Follow(_)
             | AudioRequest::SetVolume(..)
             | AudioRequest::RestoreVolume(..)
-            | AudioRequest::CancelRestore => None,
+            | AudioRequest::CancelRestore
+            | AudioRequest::MoveAside
+            | AudioRequest::MoveBack => None,
         })
         .collect()
 }
@@ -384,6 +386,7 @@ async fn follow(held: CommandTag, named: State) -> Following {
         dir.path().to_path_buf(),
         state,
         watch::channel(None).0,
+        crate::daemon::audio::Aside::default(),
     ));
     let following = Following {
         requests,
@@ -448,6 +451,7 @@ fn heard_from(held: CommandTag, lists: &CStr) -> Vec<CommandTag> {
             dir.path().to_path_buf(),
             state,
             watch::channel(None).0,
+            crate::daemon::audio::Aside::default(),
         ));
         let device = DEVICE.parse().unwrap();
         requests
@@ -511,6 +515,7 @@ fn a_restore_asked_inside_an_earlier_one_is_answered_after_it_with_its_own_id() 
             dir.path().to_path_buf(),
             state,
             watch::channel(None).0,
+            crate::daemon::audio::Aside::default(),
         ));
         let device = DEVICE.parse().unwrap();
         requests
@@ -565,6 +570,7 @@ fn a_refused_read_of_the_record_streams_holds_back_no_restore() {
             dir.path().to_path_buf(),
             state,
             watch::channel(None).0,
+            crate::daemon::audio::Aside::default(),
         ));
         let device = DEVICE.parse().unwrap();
         // Queued together, so the restore is owed at the first read of the server.
@@ -602,6 +608,7 @@ fn a_refused_card_list_after_a_miss_tells_the_server_down_again() {
             dir.path().to_path_buf(),
             state,
             watch::channel(None).0,
+            crate::daemon::audio::Aside::default(),
         ));
         requests
             .send(AudioRequest::Follow(Some(DEVICE.parse().unwrap())))

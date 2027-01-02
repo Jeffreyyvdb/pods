@@ -4,7 +4,7 @@ use pods_proto::addr::BdAddr;
 use pods_proto::routing::Yield;
 
 use super::Fact;
-use super::audio::AudioFact;
+use super::audio::{AudioFact, AudioRequest};
 use crate::link::{Routing, Signal};
 use crate::state::State;
 
@@ -57,6 +57,18 @@ pub(super) struct Handoff {
     playing: bool,
     /// The pods' sink is the default one, by a read on this link.
     sink: bool,
+    output: Output,
+}
+
+/// What decides where the default sink belongs.
+#[derive(Debug, Default)]
+struct Output {
+    /// A player plays, on this link or from before it.
+    sounds: bool,
+    /// The other host took the audio, and the default sink has yet to move off the pods.
+    lent: bool,
+    /// The last sink read on this link found another default, so nothing is left to move.
+    away: bool,
 }
 
 impl Handoff {
@@ -65,7 +77,15 @@ impl Handoff {
         let was_alone = self.peers.is_empty();
         match fact {
             // Playback that outlives a reconnect claims nothing, as the pods may have moved on meanwhile.
-            Fact::Link(Signal::Down | Signal::Lost { .. }) => *self = Self::default(),
+            Fact::Link(Signal::Down | Signal::Lost { .. }) => {
+                *self = Self {
+                    output: Output {
+                        sounds: self.output.sounds,
+                        ..Output::default()
+                    },
+                    ..Self::default()
+                };
+            }
             // A sink read before this link says nothing of the default one now.
             Fact::Link(Signal::Up { .. }) | Fact::Audio(AudioFact::Down) => self.sink = false,
             Fact::Link(Signal::Routing(routing)) => self.routing(routing, &mut steps),
@@ -99,6 +119,32 @@ impl Handoff {
         steps
     }
 
+    /// Any stream on the pods' sink takes their audio from the other host, so the default sink leaves them until a player starts here.
+    pub(super) fn output(&mut self, fact: &Fact) -> Option<AudioRequest> {
+        if let Fact::Playback(playback) = fact {
+            self.output.sounds = *playback == Playback::Started;
+        }
+        if let Fact::Audio(AudioFact::Sink(sink)) = fact {
+            self.output.away = sink.as_ref().is_some_and(|sink| !sink.is_default);
+        }
+        // Kept, it would take the pods back from a user who picks them later.
+        if self.output.away {
+            self.output.lent = false;
+        }
+        let started = matches!(fact, Fact::Playback(Playback::Started));
+        let alone = matches!(fact, Fact::Link(Signal::Routing(Routing::Hosts { peers, .. })) if peers.is_empty());
+        if started || alone {
+            self.output.lent = false;
+            return Some(AudioRequest::MoveBack);
+        }
+        // A player still to be paused would go on aloud on the other sink.
+        if !self.output.lent || !self.sink || self.output.sounds {
+            return None;
+        }
+        self.output.lent = false;
+        Some(AudioRequest::MoveAside)
+    }
+
     fn routing(&mut self, routing: &Routing, steps: &mut Vec<Step>) {
         match routing {
             Routing::Hosts { own, peers } => {
@@ -111,6 +157,7 @@ impl Handoff {
                     self.ownership = Ownership::Released;
                     self.peer_plays = false;
                 } else if self.peers.is_empty() && self.peer_plays {
+                    self.output.lent = true;
                     steps.push(Step::Forget);
                 }
                 self.peers.clone_from(peers);
@@ -123,6 +170,7 @@ impl Handoff {
                     if self.playing {
                         self.lose(steps);
                     } else {
+                        self.output.lent = true;
                         steps.push(Step::Forget);
                     }
                 }
@@ -156,6 +204,7 @@ impl Handoff {
     fn lose(&mut self, steps: &mut Vec<Step>) {
         self.ownership = Ownership::Released;
         self.playing = false;
+        self.output.lent = true;
         steps.push(if self.sink { Step::Yield } else { Step::Forget });
     }
 
