@@ -67,6 +67,8 @@ struct Output {
     sounds: bool,
     /// The other host took the audio, and the default sink has yet to move off the pods.
     lent: bool,
+    /// The last sink read on this link found another default, so nothing is left to move.
+    away: bool,
 }
 
 impl Handoff {
@@ -79,7 +81,7 @@ impl Handoff {
                 *self = Self {
                     output: Output {
                         sounds: self.output.sounds,
-                        lent: false,
+                        ..Output::default()
                     },
                     ..Self::default()
                 };
@@ -121,6 +123,13 @@ impl Handoff {
     pub(super) fn output(&mut self, fact: &Fact) -> Option<AudioRequest> {
         if let Fact::Playback(playback) = fact {
             self.output.sounds = *playback == Playback::Started;
+        }
+        if let Fact::Audio(AudioFact::Sink(sink)) = fact {
+            self.output.away = sink.as_ref().is_some_and(|sink| !sink.is_default);
+        }
+        // Kept, it would take the pods back from a user who picks them later.
+        if self.output.away {
+            self.output.lent = false;
         }
         let started = matches!(fact, Fact::Playback(Playback::Started));
         let alone = matches!(fact, Fact::Link(Signal::Routing(Routing::Hosts { peers, .. })) if peers.is_empty());

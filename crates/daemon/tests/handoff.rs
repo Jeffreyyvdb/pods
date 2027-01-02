@@ -322,6 +322,22 @@ mod tests {
     }
 
     #[test]
+    fn pods_chosen_by_hand_stay_the_output_after_the_other_host_plays_again() {
+        let (rig, device, audio) = shared_with_speakers();
+        device.pods.send(&yield_request(PEER));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        device.pods.send(&yield_request(PEER));
+        pause(REAL_TIME_SLACK);
+        audio.set_default_sink(&sink_named(device.address));
+        pause(REAL_TIME_SLACK);
+        assert_eq!(default_sinks_set(&audio), 1);
+        // The next time the other host plays, the output leaves the pods again.
+        device.pods.send(&yield_request(PEER));
+        audio.wait_default_sink(SPEAKERS, HANG_LIMIT);
+        rig.finish();
+    }
+
+    #[test]
     fn a_daemon_started_again_gives_the_default_output_back_to_pods_that_connect() {
         let (mut rig, device, audio) = shared_with_speakers();
         device.pods.send(&source_of(PEER, MEDIA));
